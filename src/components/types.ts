@@ -44,6 +44,7 @@ export interface ProjectDetailDto {
   id: string;
   url: string;
   title: string | null;
+  category: string;
   status: string;
   error: string | null;
   hasTranscript: boolean;

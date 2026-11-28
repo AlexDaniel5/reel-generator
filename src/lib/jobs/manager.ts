@@ -10,11 +10,14 @@ import { getVideoSourceProvider } from "@/lib/youtube";
 import { getTranscriptionProvider } from "@/lib/transcription";
 import { parseVttToTranscript } from "@/lib/transcription/vtt";
 import { getClipSelectionProvider } from "@/lib/ai";
+import { analyzeGameplay, selectSmashClips, ultimateHudModel } from "@/lib/gameplay";
 import { probeVideo } from "@/lib/video/metadata";
 import { renderClip } from "@/lib/video/render";
 import { randomFilename } from "@/utils/fs";
-import type { Transcript } from "@/types";
-import { isCaptionStyle } from "@/types";
+import type { ClipSuggestion, Transcript, VideoMetadata } from "@/types";
+import { isCaptionStyle, isClipCategory } from "@/types";
+import type { HudRegion } from "@/lib/gameplay/types";
+import type { VideoSource } from "@/lib/youtube/types";
 import type { ProgressUpdate } from "./types";
 
 /**
@@ -60,8 +63,7 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
 
   const storage = getStorage();
   const source = getVideoSourceProvider();
-  const transcriber = getTranscriptionProvider();
-  const selector = getClipSelectionProvider();
+  const category = isClipCategory(project.category) ? project.category : "talking";
 
   let disposeSource: (() => Promise<void>) | null = null;
 
@@ -104,50 +106,13 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
       data: { title: video.title },
     });
 
-    // 3. Transcribe.
-    await prisma.project.update({ where: { id: projectId }, data: { status: "transcribing" } });
-    await setJob(jobId, { status: "transcribing", stage: "Transcribing audio", progress: 40 });
-
-    // Prefer real captions from the source (YouTube subtitles) when present;
-    // otherwise fall back to the configured transcription provider.
-    let transcript: Transcript | null = null;
-    if (video.subtitlePath) {
-      try {
-        const vtt = await fs.readFile(video.subtitlePath, "utf8");
-        const parsed = parseVttToTranscript(vtt, meta.durationSec);
-        if (parsed.segments.length > 0) {
-          transcript = parsed;
-          logger.info("using source captions", {
-            projectId,
-            segments: parsed.segments.length,
-          });
-        }
-      } catch (e) {
-        logger.warn("failed to parse source captions; falling back", { projectId, cause: e });
-      }
-    }
-    if (!transcript) {
-      transcript = await transcriber.transcribe(video.localPath);
-    }
-    await prisma.transcript.upsert({
-      where: { projectId },
-      create: {
-        projectId,
-        language: transcript.language,
-        data: JSON.stringify(transcript),
-      },
-      update: { language: transcript.language, data: JSON.stringify(transcript) },
-    });
-
-    // 4. Analyze / find clips.
-    await prisma.project.update({ where: { id: projectId }, data: { status: "analyzing" } });
-    await setJob(jobId, { status: "analyzing", stage: "Finding the best clips", progress: 70 });
-
-    const suggestions = await selector.findClips(transcript, meta.durationSec, {
-      minSeconds: config.clips.minSeconds,
-      maxSeconds: config.clips.maxSeconds,
-      maxSuggestions: config.clips.maxSuggestions,
-    });
+    // 3-4. Analyze. The pipeline forks on the project category: talking-head
+    // videos go through transcription + the narrative engine; Smash Ultimate
+    // videos go through gameplay-signal extraction + the Smash engine.
+    const suggestions =
+      category === "smash_ultimate"
+        ? await analyzeSmash(projectId, jobId, video.localPath, meta)
+        : await analyzeTalking(projectId, jobId, video, meta);
 
     await prisma.clipSuggestion.deleteMany({ where: { projectId } });
     if (suggestions.length > 0) {
@@ -185,6 +150,99 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
   } finally {
     if (disposeSource) await disposeSource().catch(() => {});
   }
+}
+
+/**
+ * Talking-head analysis: prefer real source captions, else transcribe, then run
+ * the narrative clip-selection provider. (Unchanged behaviour, extracted so the
+ * category branch reads cleanly.)
+ */
+async function analyzeTalking(
+  projectId: string,
+  jobId: string,
+  video: VideoSource,
+  meta: VideoMetadata,
+): Promise<ClipSuggestion[]> {
+  const transcriber = getTranscriptionProvider();
+  const selector = getClipSelectionProvider();
+
+  await prisma.project.update({ where: { id: projectId }, data: { status: "transcribing" } });
+  await setJob(jobId, { status: "transcribing", stage: "Transcribing audio", progress: 40 });
+
+  // Prefer real captions from the source (YouTube subtitles) when present;
+  // otherwise fall back to the configured transcription provider.
+  let transcript: Transcript | null = null;
+  if (video.subtitlePath) {
+    try {
+      const vtt = await fs.readFile(video.subtitlePath, "utf8");
+      const parsed = parseVttToTranscript(vtt, meta.durationSec);
+      if (parsed.segments.length > 0) {
+        transcript = parsed;
+        logger.info("using source captions", { projectId, segments: parsed.segments.length });
+      }
+    } catch (e) {
+      logger.warn("failed to parse source captions; falling back", { projectId, cause: e });
+    }
+  }
+  if (!transcript) {
+    transcript = await transcriber.transcribe(video.localPath);
+  }
+  await prisma.transcript.upsert({
+    where: { projectId },
+    create: { projectId, language: transcript.language, data: JSON.stringify(transcript) },
+    update: { language: transcript.language, data: JSON.stringify(transcript) },
+  });
+
+  await prisma.project.update({ where: { id: projectId }, data: { status: "analyzing" } });
+  await setJob(jobId, { status: "analyzing", stage: "Finding the best clips", progress: 70 });
+
+  return selector.findClips(transcript, meta.durationSec, {
+    minSeconds: config.clips.minSeconds,
+    maxSeconds: config.clips.maxSeconds,
+    maxSuggestions: config.clips.maxSuggestions,
+  });
+}
+
+/** Parse an "x,y,w,h" HUD-region override into fractional edges, if valid. */
+function parseHudRegion(s: string): Partial<HudRegion> | undefined {
+  if (!s) return undefined;
+  const parts = s.split(",").map((p) => Number(p.trim()));
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return undefined;
+  const [x, y, w, h] = parts as [number, number, number, number];
+  return { x, y, w, h };
+}
+
+/**
+ * Smash Ultimate analysis: extract gameplay signals (HUD OCR + audio/scene) and
+ * run the deterministic Smash engine. No transcript is required — raw gameplay
+ * often has none — so transcription is skipped entirely.
+ */
+async function analyzeSmash(
+  projectId: string,
+  jobId: string,
+  localPath: string,
+  meta: VideoMetadata,
+): Promise<ClipSuggestion[]> {
+  await prisma.project.update({ where: { id: projectId }, data: { status: "analyzing" } });
+  await setJob(jobId, { status: "analyzing", stage: "Listening for big moments", progress: 45 });
+
+  const hud = ultimateHudModel({
+    left: parseHudRegion(config.gameplay.hudLeft),
+    right: parseHudRegion(config.gameplay.hudRight),
+  });
+  const signals = await analyzeGameplay(localPath, meta, {
+    hud,
+    refineFps: config.gameplay.refineFps,
+    sceneDetection: config.gameplay.sceneDetection,
+    hudOcr: config.gameplay.hudOcr,
+  });
+
+  await setJob(jobId, { status: "analyzing", stage: "Finding the best plays", progress: 75 });
+  return selectSmashClips(signals, meta.durationSec, {
+    minSeconds: config.clips.minSeconds,
+    maxSeconds: config.clips.maxSeconds,
+    maxSuggestions: config.clips.maxSuggestions,
+  });
 }
 
 /** Kick off a render for one generated clip (non-blocking). */

@@ -18,6 +18,12 @@ function num(name: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function bool(name: string, fallback: boolean): boolean {
+  const v = process.env[name];
+  if (v === undefined || v === "") return fallback;
+  return /^(1|true|yes|on)$/i.test(v.trim());
+}
+
 export type VideoSourceProviderName = "mock" | "ytdlp";
 export type TranscriptionProviderName = "mock" | "openai";
 export type ClipProviderName = "mock" | "anthropic";
@@ -37,6 +43,15 @@ export const config = {
     // which avoids the "page needs to be reloaded" error some cookie sessions
     // trigger. Override here if a specific client is needed.
     playerClient: str("YTDLP_PLAYER_CLIENT", ""),
+    // Max source resolution to download. 720p is plenty for 1080x1920 reels
+    // (the frame is downscaled/cropped anyway) and keeps downloads small and the
+    // merge fast. Raise to 1080 if you need maximum source quality.
+    maxHeight: num("VIDEO_MAX_HEIGHT", 720),
+    // Directory for large temporary downloads. Defaults to a ".work" dir under
+    // the storage root (usually on a roomy disk) rather than the OS temp dir,
+    // which on some systems (e.g. WSL) is a small tmpfs that a single HD video
+    // download would overflow. Empty = use <STORAGE_PATH>/.work.
+    workDir: str("VIDEO_WORK_DIR", ""),
   },
   transcription: {
     provider: str("TRANSCRIPTION_PROVIDER", "mock") as TranscriptionProviderName,
@@ -51,6 +66,27 @@ export const config = {
     minSeconds: num("CLIP_MIN_SECONDS", 10),
     maxSeconds: num("CLIP_MAX_SECONDS", 30),
     maxSuggestions: num("MAX_CLIP_SUGGESTIONS", 8),
+    // Default analysis category for new projects (overridable per project in the
+    // create request). "talking" = transcript engine; "smash_ultimate" = gameplay.
+    category: str("CLIP_CATEGORY", "talking"),
+  },
+  gameplay: {
+    // The coarse HUD pass decodes keyframes only (fast on long videos); the
+    // refine pass densely re-samples (frames/sec) around detected stock losses.
+    refineFps: num("GAMEPLAY_REFINE_FPS", 4),
+    // Scene-cut detection full-decodes the video (slow on long videos) and only
+    // lightly polishes clip in/out points, so it's off by default.
+    sceneDetection: bool("GAMEPLAY_SCENE_DETECTION", false),
+    // HUD percentage OCR is an opt-in enrichment. The robust primary signal is
+    // audio energy; per-frame OCR of the stylized damage digits over busy
+    // backgrounds is unreliable, so it's off by default. Enable only for clean,
+    // direct-feed gameplay with the HUD regions tuned.
+    hudOcr: bool("GAMEPLAY_HUD_OCR", false),
+    // Ultimate HUD percentage regions as fractions of the frame (left/right
+    // player). Override when a tournament overlay shifts the HUD. Empty = use
+    // the built-in defaults in lib/gameplay/hud/ultimate.ts.
+    hudLeft: str("GAMEPLAY_HUD_LEFT", ""), // "x,y,w,h"
+    hudRight: str("GAMEPLAY_HUD_RIGHT", ""), // "x,y,w,h"
   },
   storage: {
     provider: str("STORAGE_PROVIDER", "local") as StorageProviderName,

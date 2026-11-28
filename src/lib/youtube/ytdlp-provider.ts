@@ -16,6 +16,13 @@ export interface YtdlpAuthOptions {
   playerClient?: string;
 }
 
+export interface YtdlpDownloadOptions {
+  /** Max source resolution to download (height in px). */
+  maxHeight?: number;
+  /** Base directory for large temp downloads (defaults to the OS temp dir). */
+  workDir?: string;
+}
+
 /**
  * Real YouTube retrieval via the `yt-dlp` binary. It does not circumvent access
  * controls (auth, DRM, age gates). To access content that requires a signed-in
@@ -30,6 +37,7 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
   constructor(
     private readonly binary: string,
     private readonly auth: YtdlpAuthOptions = {},
+    private readonly download: YtdlpDownloadOptions = {},
   ) {}
 
   /** yt-dlp flags that authenticate as the user's own account, if configured. */
@@ -55,7 +63,13 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
   async getVideo(url: string): Promise<VideoSource> {
     const { canonicalUrl } = parseYouTubeUrl(url); // validate first
 
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "reel-src-"));
+    // Large HD downloads go on a roomy disk, not the (possibly tiny) OS temp dir
+    // — on WSL /tmp is a small tmpfs that a single HD video would overflow,
+    // which makes yt-dlp's merge fail with "No space left on device".
+    const base = this.download.workDir || os.tmpdir();
+    const maxHeight = this.download.maxHeight && this.download.maxHeight > 0 ? this.download.maxHeight : 720;
+    await fs.mkdir(base, { recursive: true });
+    const tmpDir = await fs.mkdtemp(path.join(base, "reel-src-"));
     // Deterministic output name; yt-dlp fills the extension.
     const outTemplate = path.join(tmpDir, "source.%(ext)s");
 
@@ -67,13 +81,12 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
       "--no-warnings",
       "--no-progress",
       "--restrict-filenames",
-      // Cap at 1080p and prefer H.264/AAC in an mp4 container so the file is a
-      // reasonable size and fast to re-encode. Falls back gracefully.
-      // Cap at 1080p and prefer H.264/AAC in an mp4 container so the file is a
-      // reasonable size and fast to re-encode. The trailing `/best` is a
-      // catch-all so unusual streams (HLS-only, no height metadata) still work.
+      // Cap at the configured resolution and prefer H.264/AAC in an mp4
+      // container so the file is a reasonable size and fast to re-encode. The
+      // trailing `/best` is a catch-all so unusual streams (HLS-only, no height
+      // metadata) still work.
       "-f",
-      "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b/best",
+      `bv*[height<=${maxHeight}]+ba/b[height<=${maxHeight}]/bv*+ba/b/best`,
       "-S",
       "vcodec:h264,ext:mp4,res,acodec:aac",
       "--merge-output-format",
@@ -185,6 +198,9 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
 
   private noFileMessage(stderr: string): string {
     const s = stderr.toLowerCase();
+    if (s.includes("no space left") || s.includes("enospc")) {
+      return "The server ran out of disk space while downloading. Free up space (or set VIDEO_WORK_DIR to a larger disk) and try again.";
+    }
     if (s.includes("max-filesize") || s.includes("larger than")) {
       return "This video is too large to process. Try a shorter video.";
     }
@@ -254,6 +270,11 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
         this.hasAuth
           ? "YouTube asked for additional verification even with the provided account."
           : "YouTube requires a signed-in account for this video. Provide your account cookies via YTDLP_COOKIES_FROM_BROWSER or YTDLP_COOKIES_FILE.",
+      );
+    }
+    if (hay.includes("no space left") || hay.includes("enospc")) {
+      return errors.downloadFailed(
+        "The server ran out of disk space while downloading. Free up space (or set VIDEO_WORK_DIR to a larger disk) and try again.",
       );
     }
     if (hay.includes("video unavailable") || hay.includes("removed")) {

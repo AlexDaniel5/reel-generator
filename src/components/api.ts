@@ -1,4 +1,4 @@
-import type { CaptionStyle } from "@/types";
+import type { CaptionStyle, ClipCategory } from "@/types";
 import type { ClipDto, JobDto, ProjectDetailDto } from "./types";
 
 interface Envelope<T> {
@@ -25,10 +25,10 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  createProject: (url: string) =>
+  createProject: (url: string, category?: ClipCategory) =>
     call<{ projectId: string; jobId: string }>("/api/projects", {
       method: "POST",
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, category }),
     }),
 
   getProject: (id: string) => call<ProjectDetailDto>(`/api/projects/${id}`),

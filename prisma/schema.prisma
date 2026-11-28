@@ -21,6 +21,7 @@ model Project {
   id        String   @id @default(cuid())
   url       String
   title     String?
+  category  String   @default("talking") // ClipCategory: selects the analysis pipeline
   status    String   @default("queued") // JobStatus of the primary analysis job
   error     String?
   createdAt DateTime @default(now())

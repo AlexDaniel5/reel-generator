@@ -2,16 +2,26 @@ import { prisma } from "@/lib/db";
 import { errors } from "@/lib/errors";
 import { parseYouTubeUrl } from "@/lib/youtube";
 import { startAnalysis } from "@/lib/jobs/manager";
+import { config } from "@/lib/config";
+import { isClipCategory, type ClipCategory } from "@/types";
 
 /**
  * Create a project from a YouTube URL and kick off the analysis pipeline.
  * Validation errors (bad/unsupported URL) are thrown before any DB write.
+ * `category` selects which analysis pipeline runs; defaults to the configured
+ * category when omitted.
  */
-export async function createProject(url: string) {
+export async function createProject(url: string, category?: string) {
   const { canonicalUrl } = parseYouTubeUrl(url); // throws AppError on invalid input
 
+  const resolved: ClipCategory = isClipCategory(category)
+    ? category
+    : isClipCategory(config.clips.category)
+      ? config.clips.category
+      : "talking";
+
   const project = await prisma.project.create({
-    data: { url: canonicalUrl, status: "queued" },
+    data: { url: canonicalUrl, status: "queued", category: resolved },
   });
   const job = await prisma.job.create({
     data: { projectId: project.id, type: "analyze", status: "queued", progress: 0 },
@@ -43,6 +53,7 @@ export async function getProjectDetail(projectId: string) {
     id: project.id,
     url: project.url,
     title: project.title,
+    category: project.category,
     status: project.status,
     error: project.error,
     createdAt: project.createdAt,

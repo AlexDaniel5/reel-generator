@@ -10,7 +10,7 @@ import { GeneratedClipCard } from "./GeneratedClipCard";
 import { CaptionStylePicker } from "./CaptionStylePicker";
 import { Button } from "./ui/button";
 import { formatDuration } from "@/utils/format";
-import type { CaptionStyle } from "@/types";
+import type { CaptionStyle, ClipCategory } from "@/types";
 
 type Phase = "idle" | "analyzing" | "ready" | "error";
 
@@ -70,13 +70,13 @@ export function ReelsApp() {
     return () => clearInterval(iv);
   }, [projectId, shouldPoll, refresh]);
 
-  async function onAnalyze(url: string) {
+  async function onAnalyze(url: string, category: ClipCategory) {
     setError(null);
     setProject(null);
     setSelected(new Set());
     setPhase("analyzing");
     try {
-      const { projectId: id } = await api.createProject(url);
+      const { projectId: id } = await api.createProject(url, category);
       setProjectId(id);
     } catch (e) {
       setPhase("error");

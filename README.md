@@ -93,6 +93,13 @@ API keys are read server-side only and are never exposed to the client.
   [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) binary on `PATH`. The app does not
   bypass authentication, DRM, or age/region restrictions; private, age-restricted
   and unavailable videos surface as clear user-facing errors.
+  - **A JavaScript runtime** ([`deno`](https://deno.com), the default — or `node`
+    / `bun`) must also be on `PATH`. yt-dlp uses it to solve YouTube's
+    n-signature challenge; **without it, YouTube throttles the download to a
+    crawl** and large videos (e.g. long 720p60 gameplay VODs) hang until the
+    20-minute download timeout fires and fails with a generic "could not be
+    downloaded" error. Install deno with `curl -fsSL https://deno.land/install.sh | sh`
+    and ensure `~/.deno/bin` is on your `PATH`.
 - **Real transcription** (`TRANSCRIPTION_PROVIDER=openai`) — an OpenAI Whisper
   (or compatible) API key.
 - **Real AI clip detection** (`CLIP_PROVIDER=anthropic`) — an Anthropic API key.

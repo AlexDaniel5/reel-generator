@@ -69,3 +69,16 @@ export type CaptionStyle = (typeof CAPTION_STYLES)[number];
 export function isCaptionStyle(v: unknown): v is CaptionStyle {
   return typeof v === "string" && (CAPTION_STYLES as readonly string[]).includes(v);
 }
+
+/**
+ * The kind of video a project contains. This selects which analysis pipeline
+ * runs: `talking` uses the transcript/narrative engine; `smash_ultimate` uses
+ * the gameplay-signal engine (HUD OCR + audio/scene signals). New categories
+ * (other games, podcasts, etc.) are added here and branched in the job manager.
+ */
+export const CLIP_CATEGORIES = ["talking", "smash_ultimate"] as const;
+export type ClipCategory = (typeof CLIP_CATEGORIES)[number];
+
+export function isClipCategory(v: unknown): v is ClipCategory {
+  return typeof v === "string" && (CLIP_CATEGORIES as readonly string[]).includes(v);
+}
