@@ -35,9 +35,9 @@ model Project {
 }
 
 model SourceVideo {
-  id          String  @id @default(cuid())
-  projectId   String  @unique
-  project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id          String   @id @default(cuid())
+  projectId   String   @unique
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
   storagePath String // path within the storage provider
   title       String?
   durationSec Float
@@ -104,4 +104,54 @@ model Job {
   error     String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Live-stream monitoring. A LiveSession is one run of the monitor against a
+// channel; it persists a heartbeat + rolling stats so the UI can show what
+// the monitor sees. Each detected entertainment peak becomes a LiveClip with
+// the cut footage, the signals that triggered it, and a sample of chat.
+// ---------------------------------------------------------------------------
+
+model LiveSession {
+  id           String    @id @default(cuid())
+  platform     String    @default("kick")
+  channel      String
+  streamTitle  String?
+  livestreamId String?
+  status       String    @default("starting") // starting | live | offline | reconnecting | stopped | error
+  pid          Int?
+  stats        String? // JSON MonitorStats
+  error        String?
+  startedAt    DateTime  @default(now())
+  heartbeatAt  DateTime  @default(now())
+  endedAt      DateTime?
+
+  clips LiveClip[]
+}
+
+model LiveClip {
+  id             String      @id @default(cuid())
+  sessionId      String
+  session        LiveSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  kind           String // funny | hype | shock | sad | reaction
+  title          String
+  reason         String
+  score          Int
+  peakAt         DateTime // content time of the peak
+  startAt        DateTime // content time of the clip start
+  endAt          DateTime
+  durationSec    Float
+  signals        String // JSON
+  chatSample     String // JSON string[]
+  status         String      @default("cutting") // cutting | ready | failed
+  error          String?
+  storagePath    String? // horizontal clip mp4
+  thumbPath      String?
+  verticalPath   String? // optional 9:16 render
+  verticalStatus String? // null | rendering | ready | failed
+  starred        Boolean     @default(false)
+  createdAt      DateTime    @default(now())
+
+  @@index([sessionId, createdAt])
 }

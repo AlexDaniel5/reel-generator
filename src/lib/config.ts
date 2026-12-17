@@ -88,6 +88,33 @@ export const config = {
     hudLeft: str("GAMEPLAY_HUD_LEFT", ""), // "x,y,w,h"
     hudRight: str("GAMEPLAY_HUD_RIGHT", ""), // "x,y,w,h"
   },
+  live: {
+    // Default channel for `npm run live` (a Kick slug or URL).
+    channel: str("LIVE_CHANNEL", "xqc"),
+    // Recording rendition cap. 720p60 is ~3.4 Mbps — plenty for reels.
+    maxHeight: num("LIVE_MAX_HEIGHT", 720),
+    // Rolling footage buffer. Must exceed the longest clip + chat lag + post-roll.
+    bufferSec: num("LIVE_BUFFER_SEC", 300),
+    // Fused 0-100 score that opens a candidate moment.
+    threshold: num("LIVE_THRESHOLD", 50),
+    // Seconds between the content and chat reacting to it. "auto" calibrates
+    // from the data (cross-correlating audio and chat) within the bounds below.
+    chatLagSec: num("LIVE_CHAT_LAG_SEC", 7),
+    autoLag: bool("LIVE_AUTO_LAG", true),
+    prerollSec: num("LIVE_PREROLL_SEC", 14),
+    maxPostrollSec: num("LIVE_MAX_POSTROLL_SEC", 12),
+    minClipSec: num("LIVE_MIN_CLIP_SEC", 15),
+    maxClipSec: num("LIVE_MAX_CLIP_SEC", 50),
+    warmupSec: num("LIVE_WARMUP_SEC", 120),
+    // Upper bound on clips per rolling hour; past it the bar rises.
+    maxClipsPerHour: num("LIVE_MAX_CLIPS_PER_HOUR", 12),
+    // Render a 9:16 reel for each clip automatically (slower; off by default —
+    // you can render any clip on demand from the UI).
+    autoVertical: bool("LIVE_AUTO_VERTICAL", false),
+    // Write per-second signals to storage/live/<session>/signals.jsonl for
+    // offline tuning / replay.
+    logSignals: bool("LIVE_LOG_SIGNALS", true),
+  },
   storage: {
     provider: str("STORAGE_PROVIDER", "local") as StorageProviderName,
     // Absolute path to the storage root.
