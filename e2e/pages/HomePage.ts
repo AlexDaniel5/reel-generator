@@ -33,6 +33,16 @@ export class HomePage {
 
   async goto(projectId?: string) {
     await this.page.goto(projectId ? `/?project=${projectId}` : "/");
+    // A project link opens its own tab; otherwise the live clipper comes first.
+    if (!projectId) await this.openReelsTab();
+  }
+
+  /** Switch to "Video → reels". Retried, as a click before hydration is lost. */
+  async openReelsTab() {
+    await expect(async () => {
+      await this.page.getByRole("button", { name: "Video → reels" }).click();
+      await expect(this.urlInput).toBeVisible({ timeout: 1_000 });
+    }).toPass();
   }
 
   /** Which analysis pipeline to run. The mock video has a transcript but no

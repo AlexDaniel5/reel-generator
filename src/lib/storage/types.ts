@@ -7,13 +7,17 @@ import type { Readable } from "node:stream";
  */
 export interface StorageProvider {
   readonly name: string;
-  /** Write bytes at `key`, creating any intermediate "directories". */
-  save(bytes: Uint8Array, key: string): Promise<void>;
   /**
-   * Store a file already on local disk. The original stays where it is, and the
-   * contents never pass through memory (a source video can be gigabytes).
+   * Write bytes at `key`, creating any intermediate "directories". Resolves to
+   * the key in its stored form, ready for the database.
    */
-  saveFile(localPath: string, key: string): Promise<void>;
+  save(bytes: Uint8Array, key: string): Promise<string>;
+  /**
+   * Store a file already on local disk. The original stays where it is, so the
+   * caller cleans it up, and the contents never pass through memory (a source
+   * video can be gigabytes). Resolves to the key, like `save`.
+   */
+  saveFile(localPath: string, key: string): Promise<string>;
   /** Size in bytes, or null when there is no such object. */
   size(key: string): Promise<number | null>;
   /** Stream bytes `start`..`end`, both inclusive. */

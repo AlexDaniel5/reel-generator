@@ -50,10 +50,10 @@ const state: ManagerState = (holder.__reelJobs ??= {
 });
 
 function sourcePath(projectId: string): string {
-  return path.join("projects", projectId, "source.mp4");
+  return path.posix.join("projects", projectId, "source.mp4");
 }
 function clipPath(projectId: string, clipId: string): string {
-  return path.join("projects", projectId, "clips", `${clipId}.mp4`);
+  return path.posix.join("projects", projectId, "clips", `${clipId}.mp4`);
 }
 
 async function setJob(jobId: string, u: ProgressUpdate) {

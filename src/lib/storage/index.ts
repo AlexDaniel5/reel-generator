@@ -15,4 +15,5 @@ export function getStorage(): StorageProvider {
   return instance;
 }
 
+export { normalizeKey } from "./local-provider";
 export type { StorageProvider } from "./types";

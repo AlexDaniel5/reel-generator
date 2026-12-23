@@ -18,6 +18,14 @@ if (!FFMPEG_PATH) {
   logger.error("ffmpeg-static did not resolve a binary path");
 }
 
+/**
+ * Environment for every ffmpeg process. The bundled Linux build is statically
+ * linked and crashes when it loads the host's character-conversion modules,
+ * which reading the service name in an MPEG-TS file (live-stream footage) makes
+ * it do. With no modules to find, it keeps the name as it is and carries on.
+ */
+export const FFMPEG_ENV: NodeJS.ProcessEnv = { ...process.env, GCONV_PATH: "/nonexistent" };
+
 export interface RunResult {
   stdout: string;
   stderr: string;
@@ -27,13 +35,13 @@ export interface RunResult {
 export function run(
   bin: string,
   args: string[],
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     execFile(
       bin,
       args,
-      { timeout: opts.timeoutMs ?? 10 * 60_000, maxBuffer: 64 * 1024 * 1024 },
+      { timeout: opts.timeoutMs ?? 10 * 60_000, maxBuffer: 64 * 1024 * 1024, env: opts.env },
       (error, stdout, stderr) => {
         if (error) {
           logger.error("subprocess failed", {
@@ -55,7 +63,7 @@ export function run(
 /** Run ffmpeg, mapping failures to a typed AppError. */
 export async function runFfmpeg(args: string[], timeoutMs?: number): Promise<RunResult> {
   try {
-    return await run(FFMPEG_PATH, args, { timeoutMs });
+    return await run(FFMPEG_PATH, args, { timeoutMs, env: FFMPEG_ENV });
   } catch (e) {
     throw errors.ffmpeg("FFmpeg processing failed.", e);
   }

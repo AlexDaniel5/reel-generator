@@ -49,4 +49,18 @@ describe("LocalStorageProvider", () => {
     await storage.delete("projects/p1/a.mp4");
     expect(await storage.exists("projects/p1/a.mp4")).toBe(false);
   });
+
+  it("stores a local file under the returned key and leaves the original alone", async () => {
+    const original = path.join(root, "cut.mp4");
+    await fs.writeFile(original, "clip");
+    expect(await storage.saveFile(original, "projects/live/s1/c1.mp4")).toBe("projects/live/s1/c1.mp4");
+    await fs.rm(original);
+    expect((await storage.get("projects/live/s1/c1.mp4")).toString()).toBe("clip");
+  });
+
+  it("treats Windows-style keys as the same object, and still can't be escaped with them", async () => {
+    expect(await storage.save(Buffer.from("x"), "projects\\p1\\a.mp4")).toBe("projects/p1/a.mp4");
+    expect(await storage.exists("projects/p1/a.mp4")).toBe(true);
+    await expect(storage.exists("projects\\..\\..\\outside.txt")).rejects.toMatchObject({ status: 400 });
+  });
 });

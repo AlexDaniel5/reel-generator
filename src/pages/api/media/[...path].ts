@@ -1,14 +1,20 @@
+import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { errors } from "@/lib/errors";
 import { logger } from "@/lib/logger";
-import { getStorage } from "@/lib/storage";
+import { getStorage, normalizeKey } from "@/lib/storage";
 import { describeError } from "@/server/http";
 import { parseRange } from "@/server/range";
 import { sanitizeFilename } from "@/utils/fs";
 
+const CONTENT_TYPES: Record<string, string> = {
+  ".mp4": "video/mp4",
+  ".jpg": "image/jpeg",
+};
+
 /**
- * Serve stored media (source videos and rendered clips). Access is restricted
+ * Serve stored media (source videos, rendered clips and thumbnails). Access is restricted
  * to the `projects/` subtree and path traversal is rejected by the storage
  * provider. Supports HTTP Range so <video> can seek and preview.
  *
@@ -24,9 +30,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return;
     }
     const segments = req.query.path;
-    const storagePath = Array.isArray(segments) ? segments.join("/") : "";
+    const storagePath = path.posix.normalize(
+      normalizeKey(Array.isArray(segments) ? segments.join("/") : ""),
+    );
 
-    // Only expose the projects subtree.
+    // Only expose the projects subtree, judged after resolving any "..": the
+    // storage root also holds the live clipper's chat logs and work files.
     if (!storagePath.startsWith("projects/")) throw errors.notFound();
 
     const storage = getStorage();
@@ -40,14 +49,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return;
     }
 
-    res.setHeader(
-      "Content-Type",
-      storagePath.endsWith(".mp4") ? "video/mp4" : "application/octet-stream",
-    );
+    const ext = path.posix.extname(storagePath).toLowerCase();
+    res.setHeader("Content-Type", CONTENT_TYPES[ext] ?? "application/octet-stream");
+    // A clip keeps its URL when it is re-rendered, so don't reuse an old copy.
+    res.setHeader("Cache-Control", "no-cache");
     const { download } = req.query;
     if (download !== undefined) {
       const name = sanitizeFilename(String(download) || "clip", "clip");
-      res.setHeader("Content-Disposition", `attachment; filename="${name}.mp4"`);
+      res.setHeader("Content-Disposition", `attachment; filename="${name}${ext}"`);
     }
 
     const { start, end } = range ?? { start: 0, end: total - 1 };

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, mediaUrl } from "./api";
 import { clipSummary, phaseOf } from "./project-state";
 import { useProject } from "./useProject";
@@ -10,6 +10,7 @@ import { SuggestionRow } from "./SuggestionCard";
 import { GeneratedClipCard } from "./GeneratedClipCard";
 import { CaptionStylePicker } from "./CaptionStylePicker";
 import { Button } from "./ui/button";
+import { LiveClipper } from "./LiveClipper";
 import { formatDuration } from "@/utils/format";
 import type { CaptionStyle, ClipCategory } from "@/types";
 
@@ -42,9 +43,15 @@ export function ReelsApp() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>("classic");
   const [busyGenerate, setBusyGenerate] = useState(false);
+  const [mode, setMode] = useState<"live" | "vod">("live");
 
   const project = open?.data ?? null;
   const projectId = open?.id ?? null;
+
+  // A project restored from the URL belongs to the other tab; show it.
+  useEffect(() => {
+    if (projectId) setMode("vod");
+  }, [projectId]);
   const phase = phaseOf(open);
   const working = submitting || phase === "analyzing" || phase === "loading";
   const error =
@@ -126,12 +133,33 @@ export function ReelsApp() {
         <div className="max-w-xl">
           <p className="kicker">Reels Generator</p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-[2.1rem]">
-            Cut a long video into clips people actually watch.
+            {mode === "live"
+              ? "Clip the moments a live audience loses it over."
+              : "Cut a long video into clips people actually watch."}
           </h1>
           <p className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
-            Paste a YouTube link. It transcribes the video, finds the moments worth posting,
-            and reframes them to vertical 9:16 with captions.
+            {mode === "live"
+              ? "Point it at a live Kick stream. It watches the footage and the chat together, detects entertainment peaks, and saves well-timed clips automatically."
+              : "Paste a YouTube link. It transcribes the video, finds the moments worth posting, and reframes them to vertical 9:16 with captions."}
           </p>
+          <nav className="mt-5 flex gap-5 font-mono text-[11px] uppercase tracking-wider">
+            {([
+              ["live", "Live clipper"],
+              ["vod", "Video → reels"],
+            ] as const).map(([m, label]) => (
+              <button
+                key={m}
+                onClick={() => setMode(m)}
+                className={
+                  mode === m
+                    ? "border-b border-primary pb-0.5 text-foreground"
+                    : "pb-0.5 text-muted-foreground hover:text-foreground"
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
         </div>
         <div className="shrink-0 font-mono text-[11px] leading-relaxed text-muted-foreground sm:text-right">
           <div>9:16 · 1080×1920</div>
@@ -139,6 +167,10 @@ export function ReelsApp() {
         </div>
       </header>
 
+      {mode === "live" && <LiveClipper />}
+
+      {mode === "vod" && (
+      <>
       {/* Intake — the primary action, given room to breathe (no card) */}
       <section className="mt-10 max-w-2xl">
         <label htmlFor="yt-url" className="kicker">
@@ -277,8 +309,11 @@ export function ReelsApp() {
         </section>
       )}
 
+      </>
+      )}
+
       <footer className="mt-20 border-t border-border pt-6 font-mono text-[11px] text-muted-foreground">
-        Providers: mock by default — set yt-dlp, transcription and AI keys in .env for live use.
+        Live clipper: Kick streams · chat + audio peak detection. Video → reels: providers set in .env.
       </footer>
     </main>
   );

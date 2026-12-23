@@ -7,6 +7,14 @@ import { resolveWithin } from "@/utils/fs";
 import type { StorageProvider } from "./types";
 
 /**
+ * Keys use forward slashes on every platform, so one stored in the database also
+ * works in a media URL. Accept backslashes, which Windows paths may bring in.
+ */
+export function normalizeKey(key: string): string {
+  return key.replace(/\\/g, "/");
+}
+
+/**
  * Local filesystem storage rooted at a single directory. Every key is resolved
  * through `resolveWithin`, so a key that escapes the root (e.g. `../../.env`)
  * is rejected as a client error rather than touching the filesystem.
@@ -18,18 +26,18 @@ export class LocalStorageProvider implements StorageProvider {
 
   private resolve(key: string): string {
     try {
-      return resolveWithin(this.root, key);
+      return resolveWithin(this.root, normalizeKey(key));
     } catch {
       throw errors.validation("Invalid media path.");
     }
   }
 
-  async save(bytes: Uint8Array, key: string): Promise<void> {
-    await this.replace(key, (tmp) => fs.writeFile(tmp, bytes));
+  async save(bytes: Uint8Array, key: string): Promise<string> {
+    return this.replace(key, (tmp) => fs.writeFile(tmp, bytes));
   }
 
-  async saveFile(localPath: string, key: string): Promise<void> {
-    await this.replace(key, async (tmp) => {
+  async saveFile(localPath: string, key: string): Promise<string> {
+    return this.replace(key, async (tmp) => {
       // A hard link is instant, but only works within one filesystem.
       await fs.link(localPath, tmp).catch(() => fs.copyFile(localPath, tmp));
     });
@@ -39,13 +47,14 @@ export class LocalStorageProvider implements StorageProvider {
    * Write beside the target, then rename over it. Readers see the old file or
    * the new one, never half of one, e.g. while a clip plays as it re-renders.
    */
-  private async replace(key: string, write: (tmp: string) => Promise<void>): Promise<void> {
+  private async replace(key: string, write: (tmp: string) => Promise<void>): Promise<string> {
     const target = this.resolve(key);
     await fs.mkdir(path.dirname(target), { recursive: true });
     const tmp = `${target}.${randomUUID()}.tmp`;
     try {
       await write(tmp);
       await fs.rename(tmp, target);
+      return normalizeKey(key);
     } catch (e) {
       await fs.rm(tmp, { force: true }).catch(() => {});
       throw e;
