@@ -21,6 +21,7 @@ export function CaptionStylePicker({
   return (
     <div
       role="radiogroup"
+      aria-label="Caption style"
       className="inline-flex divide-x divide-border overflow-hidden rounded-sm border border-border"
     >
       {CAPTION_STYLES.map((s) => (

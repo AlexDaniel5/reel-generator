@@ -52,6 +52,12 @@ export const config = {
     // which on some systems (e.g. WSL) is a small tmpfs that a single HD video
     // download would overflow. Empty = use <STORAGE_PATH>/.work.
     workDir: str("VIDEO_WORK_DIR", ""),
+    // Test-only: video ids the mock provider reports as private, so e2e tests
+    // can exercise the unavailable-video error path offline. Empty by default.
+    mockPrivateVideoIds: str("MOCK_PRIVATE_VIDEO_IDS", "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
   },
   transcription: {
     provider: str("TRANSCRIPTION_PROVIDER", "mock") as TranscriptionProviderName,

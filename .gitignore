@@ -19,8 +19,8 @@ prisma/dev.db-journal
 *.db-journal
 
 # storage (local generated media)
-storage/
-!storage/.gitkeep
+/storage/
+!/storage/.gitkeep
 
 # logs / misc
 *.log
@@ -34,3 +34,9 @@ next-env.d.ts
 # youtube account cookies — sensitive, never commit
 cookies.txt
 *cookies*.txt
+
+# playwright e2e
+/test-results/
+/playwright-report/
+/playwright/.cache/
+/.e2e-storage/
