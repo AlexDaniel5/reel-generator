@@ -74,7 +74,8 @@ src/
       clips/[id]/route.ts          GET clip, PATCH edit+re-render
       clips/[id]/render/route.ts   POST re-render an existing clip
       jobs/[id]/route.ts           GET job status
-      media/[...path]/route.ts     serve/stream stored media (Range + download)
+  pages/api/media/[...path].ts     stream stored media (Range + download); the file
+                                   explains why it isn't under app/
   components/            ReelsApp (orchestrator, polling), SuggestionCard
                          (list row), GeneratedClipCard (contact-sheet item),
                          JobProgress, CaptionStylePicker, UrlForm, api.ts, ui/*
@@ -117,11 +118,10 @@ real implementation, implement the interface and wire it in the provider's
 2. **Transcription** — the manager **prefers the YouTube subtitles** the video
    source returned (parsed by `lib/transcription/vtt.ts`, handles auto-caption
    inline word timings + rolling-duplicate lines). Only if there are no subs does
-   it fall back to `TRANSCRIPTION_PROVIDER` (`mock` default, or `openai` Whisper
-   with a key). **Caveat:** a video with NO captions (e.g. animation/music) gets
-   the mock placeholder transcript → captions won't match the footage. Real
-   talking-head videos have captions and work great. For guaranteed captions on
-   any video, set `TRANSCRIPTION_PROVIDER=openai` + key.
+   it fall back to `TRANSCRIPTION_PROVIDER=openai` (Whisper, needs a key). With
+   neither, the analysis **fails with a clear message**: the mock transcript is
+   only ever used for mock videos (see `lib/transcription/resolve.ts`). Projects
+   analyzed before this rule may still hold a made-up transcript; analyze again.
 
 3. **Clip detection** (`CLIP_PROVIDER`) — `mock` (heuristic scoring of
    hooks/questions/numbers, 10–30s windows) or `anthropic` (Claude, needs
@@ -272,8 +272,5 @@ A prepared initial-commit message was provided in chat. No remote configured yet
   (interface is ready).
 - Captions depend on the video having captions unless Whisper is configured
   (see §5 caveat).
-- Media is buffered in the route handler (with Range support); stream from object
-  storage/CDN for production.
 - Local filesystem storage only (S3 provider would implement `StorageProvider`).
-- No tests for the FFmpeg render itself (unit tests cover url parsing, framing
-  math, caption/VTT generation). Verified manually by rendering + frame extract.
+- Finished projects are never deleted, so `storage/` grows without limit.

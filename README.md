@@ -5,18 +5,19 @@ styled captions — powered by an AI clip-detection step and an FFmpeg rendering
 pipeline. Built with Next.js (App Router), TypeScript, Tailwind, Prisma and
 FFmpeg.
 
-The app ships with **offline mock providers as the default**, so the entire
-flow — video retrieval → transcription → clip detection → vertical rendering
-with burned-in captions → preview → export — runs and can be verified with **no
-API keys, no `yt-dlp`, and no external database**. Swap in real providers via
-environment variables when you're ready.
+With the settings in `.env.example` it downloads real YouTube videos, takes the
+words from their captions and picks clips with a built-in heuristic, so **no API
+keys are needed**. Claude (better clip choices) and Whisper (videos without
+captions) are optional. There is also a fully **offline mode** that uses a
+generated test video, for trying the app without network access.
 
 ---
 
 ## What it does
 
 1. Paste a YouTube URL → the app validates it and retrieves the video.
-2. Transcribes the video (word-level timestamps).
+2. Gets the words with their timings, from the video's captions or from Whisper.
+   If neither is available it stops and says so; it never makes up a transcript.
 3. AI analyzes the transcript and suggests the best short-form segments
    (start/end, duration, transcript preview, title/hook, score, reason).
 4. Select one or more clips and generate vertical 1080×1920 MP4s:
@@ -36,18 +37,20 @@ Processing runs as background jobs with a live status/progress UI (polling).
 # 1. Install dependencies (also generates the Prisma client)
 npm install
 
-# 2. Create your env file and initialise the dev database (SQLite)
+# 2. Fetch the yt-dlp binary into ./bin (Linux build; see "requirements" below)
+npm run setup:ytdlp
+
+# 3. Create your env file and initialise the dev database (SQLite)
 cp .env.example .env
 npm run db:push
 
-# 3. Run the dev server
+# 4. Run the dev server
 npm run dev
 # open http://localhost:3000
 ```
 
-With the default `.env`, everything works offline — the mock video provider
-generates a real synthetic source video with FFmpeg, so you can exercise the
-whole pipeline immediately.
+To try it offline, skip step 2 and set `VIDEO_SOURCE_PROVIDER="mock"` in `.env`.
+Every URL then produces a generated colour-bar video with a sample transcript.
 
 ### Other commands
 
@@ -55,6 +58,7 @@ whole pipeline immediately.
 npm run typecheck   # tsc --noEmit
 npm run lint        # next lint
 npm run test        # vitest unit tests
+npm run test:integration  # real jobs, database and FFmpeg (see Testing)
 npm run test:e2e    # Playwright end-to-end tests (see Testing)
 npm run build       # production build
 npm run start       # run the production build
@@ -67,20 +71,25 @@ npm run db:studio   # inspect the database
 
 See `.env.example` for the full list. Key ones:
 
-| Variable                 | Default             | Purpose |
+| Variable                 | Value in `.env.example` | Purpose |
 |--------------------------|---------------------|---------|
 | `DATABASE_URL`           | `file:./dev.db`     | Prisma connection string |
-| `VIDEO_SOURCE_PROVIDER`  | `mock`              | `mock` (synthetic) or `ytdlp` (real download) |
-| `YTDLP_PATH`             | `yt-dlp`            | Path to the yt-dlp binary |
-| `TRANSCRIPTION_PROVIDER` | `mock`              | `mock` or `openai` (Whisper) |
+| `VIDEO_SOURCE_PROVIDER`  | `ytdlp`             | `ytdlp` (real download) or `mock` (generated video) |
+| `YTDLP_PATH`             | `./bin/yt-dlp`      | Path to the yt-dlp binary |
+| `TRANSCRIPTION_PROVIDER` | `mock`              | For videos without captions: `openai` (Whisper) transcribes them; with `mock` they fail with a clear message |
 | `TRANSCRIPTION_API_KEY`  | —                   | Key for the OpenAI-compatible transcription API |
 | `CLIP_PROVIDER`          | `mock`              | `mock` (heuristic) or `anthropic` (Claude) |
 | `AI_API_KEY`             | —                   | Anthropic API key for clip detection |
 | `AI_MODEL`               | `claude-opus-4-8`   | Model used for clip detection |
 | `STORAGE_PROVIDER`       | `local`             | Storage backend (local filesystem) |
 | `STORAGE_PATH`           | `./storage`         | Local storage root |
-| `CLIP_MIN_SECONDS` / `CLIP_MAX_SECONDS` | `20` / `60` | Preferred clip length bounds |
+| `CLIP_MIN_SECONDS` / `CLIP_MAX_SECONDS` | `10` / `30` | Limits every suggested clip is kept within |
 | `MAX_CLIP_SUGGESTIONS`   | `8`                 | Max suggestions per video |
+| `VIDEO_FRAMING`          | `fit`               | `fit` (whole frame on a plain background) or `crop` (zoom to fill) |
+| `MAX_CONCURRENT_RENDERS` / `MAX_CONCURRENT_ANALYSES` | `2` / `2` | How many jobs run at once; the rest wait |
+
+With a misspelled provider name or impossible limits, the server refuses to serve
+any page and logs which setting is wrong, instead of quietly using a default.
 
 API keys are read server-side only and are never exposed to the client.
 
@@ -138,7 +147,7 @@ src/
       clips/[id]/           get / edit (PATCH) a clip
       clips/[id]/render/    re-render a clip
       jobs/[id]/            job status polling
-      media/[...path]/      serve/stream stored media (Range + download)
+  pages/api/media/          stream stored media (Range + download)
   components/               React UI (URL form, progress, cards, editor)
   lib/
     config.ts               typed env configuration
@@ -150,12 +159,17 @@ src/
     video/                  ffmpeg exec, ffprobe metadata, framing strategy,
                             caption/ASS generation, render pipeline
     storage/                StorageProvider: local filesystem
-    jobs/                   in-process job manager (analysis + render)
+    jobs/                   in-process job manager (analysis + render), limits,
+                            recovery and cleanup at startup
   server/
     services/               orchestration used by API routes
     http.ts                 JSON success/error envelope
   types/                    shared domain types
   utils/                    formatting, filename sanitisation, path safety
+
+tests/integration/          Vitest integration tests (real FFmpeg and database)
+assets/fonts/               fonts burned into the video, bundled so every machine
+                            renders the same
 
 e2e/                        Playwright end-to-end tests
   pages/                    page objects (HomePage, SuggestionRow, ClipCard)
@@ -181,20 +195,23 @@ burned in by FFmpeg, sized for the 1080×1920 output and readable on mobile.
 
 ## Testing
 
-The suite has two layers. They are kept separate on purpose.
+The suite has three layers. They are kept separate on purpose.
 
 | Layer | Tool | Location | What it covers |
 |---|---|---|---|
-| Unit | Vitest | `src/**/*.test.ts` | Pure logic: URL parsing, framing math, caption/VTT generation, clip narrative, storage path safety, the mock provider |
+| Unit | Vitest | `src/**/*.test.ts` | Pure logic: URL parsing, framing math, caption parsing and layout, clip boundaries, storage path safety, UI state rules, the Claude provider against a local stand-in server |
+| Integration | Vitest | `tests/integration/**/*.test.ts` | The real job manager, database, storage and FFmpeg: caption handling, edits during a render, restarts, limits, and pixel and sound checks on finished MP4s |
 | End-to-end | Playwright | `e2e/**/*.spec.ts` | Real user flows in Chromium against a production build, plus the HTTP contract of the API |
 
-Vitest only collects `src/**/*.test.ts` and explicitly excludes `e2e/`.
-Playwright only looks in `e2e/`, so neither runner picks up the other's files.
+Each runner only collects its own location, so none picks up another's files.
+The integration tests replace only YouTube, with a small script that behaves
+like `yt-dlp`. They use a temporary database and storage folder, never yours.
 
 ### Running the tests
 
 ```bash
 npm run test                      # unit tests
+npm run test:integration          # integration tests (about 30s)
 npx playwright install chromium   # first time only (Linux/WSL also: sudo npx playwright install-deps chromium)
 npm run test:e2e                  # full e2e suite, headless
 npm run test:e2e:ui               # Playwright UI mode (watch, time-travel debugging)
@@ -256,10 +273,13 @@ The suite always runs the offline **mock providers**. It never reads your
   Empty and whitespace-only input never sends a request.
 - **Error handling:** a private video shows a clear error. The error survives a
   reload, and "Start over" resets the form.
+- **Several videos:** a second and third video in a row without "Start over",
+  late replies about the previous video, a rejected URL while a project is open,
+  and recovery after the server is briefly unreachable.
 - **API** (Playwright `request` fixture):
   - Job polling: stages only move forward and progress never goes backwards.
-  - Media Range support: 200, 206 for bounded and open-ended ranges, 416 past
-    the end, and the sanitised `Content-Disposition` header.
+  - Media Range support: 200, 206 for bounded, open-ended, suffix and over-long
+    ranges, 416 past the end, and the sanitised `Content-Disposition` header.
   - Path traversal: attempts using encoded `/`, `\` and double-encoded
     separators are rejected with a 4xx and leak no file contents.
 
@@ -286,8 +306,9 @@ The suite always runs the offline **mock providers**. It never reads your
 
 1. typecheck
 2. lint
-3. Vitest
-4. Playwright (Chromium)
+3. Vitest unit tests
+4. Vitest integration tests
+5. Playwright (Chromium)
 
 If the run fails, the HTML report and `test-results/` (traces, screenshots,
 videos) are uploaded as the `playwright-report` artifact. Open a trace with
@@ -297,8 +318,8 @@ videos) are uploaded as the `playwright-report` artifact. Open a trace with
 
 - **Real providers:** yt-dlp, Whisper and Claude need network access and keys,
   and their results are not deterministic.
-- **How burned-in captions look:** the tests check the container and duration,
-  not individual frames.
+- **Whether a clip is interesting:** the tests check that clips are complete,
+  correctly timed and within limits, not that they are good.
 - **Other browsers:** Firefox and WebKit are not run yet. The suite is
   Chromium-only for now.
 
@@ -332,13 +353,15 @@ minimal change.
 ## Limitations
 
 - **Jobs run in-process** (same Node process as the web server) — fine for local
-  dev and single-node use; move to a real queue/worker for production scale.
+  dev and single-node use; move to a real queue/worker for production scale. Run
+  only one server per database. After a restart, unfinished renders resume and
+  unfinished analyses are marked as failed so they can be submitted again.
+- **English captions only** are read from YouTube.
+- **Finished projects are kept forever.** Nothing deletes old source videos or
+  clips from `storage/`; only abandoned partial downloads are cleaned up.
 - **Center-crop only** for reframing — no face/subject tracking yet (the
   `VideoFramingStrategy` interface is the extension point).
 - **SQLite by default** for zero-setup local runs; see "Using PostgreSQL".
 - **Local filesystem storage** only (the `StorageProvider` interface is ready for
   an S3 implementation).
-- Media is served by buffering the file in the route handler (with Range
-  support) — adequate for the MVP; stream from object storage / a CDN in
-  production.
 - No authentication, billing, or analytics (intentionally out of scope).

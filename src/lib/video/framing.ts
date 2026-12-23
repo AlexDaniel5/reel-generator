@@ -102,3 +102,50 @@ export function computeFitLayout(video: VideoMetadata): FitLayout {
     targetHeight: TARGET_HEIGHT,
   };
 }
+
+/**
+ * Parts of a 1080x1920 frame that TikTok, Reels and Shorts cover with their own
+ * interface (account name and description below, buttons on the right, tabs
+ * above). None of them publishes one fixed box and published guides differ by
+ * tens of pixels, so treat these as approximate.
+ */
+export const APP_UI = { top: 130, bottom: 320, side: 120 };
+
+/** A horizontal band that text must stay inside. */
+export interface TextRegion {
+  top: number;
+  bottom: number;
+  maxWidth: number;
+}
+
+const BAND_GAP = 24; // space between text and the video's edge
+const EDGE_GAP = 40; // space between text and the edge of the frame
+
+/**
+ * Where the title and captions go around a fitted video. Both avoid the app UI
+ * when the band has room. A tall source leaves bands too short for that; text
+ * then uses the whole band, because covering the video or clipping is worse.
+ */
+export function fitTextRegions(
+  fit: FitLayout,
+  minHeight = 200,
+): { title: TextRegion; caption: TextRegion } {
+  const titleBottom = fit.y - BAND_GAP;
+  const captionTop = fit.y + fit.videoHeight + BAND_GAP;
+  const safeBottom = fit.targetHeight - APP_UI.bottom;
+  return {
+    title: {
+      top: titleBottom - APP_UI.top >= minHeight ? APP_UI.top : EDGE_GAP,
+      bottom: titleBottom,
+      maxWidth: fit.targetWidth - 2 * 60,
+    },
+    caption: {
+      top: captionTop,
+      bottom: Math.min(
+        fit.targetHeight - EDGE_GAP,
+        Math.max(safeBottom, captionTop + minHeight),
+      ),
+      maxWidth: fit.targetWidth - 2 * APP_UI.side,
+    },
+  };
+}

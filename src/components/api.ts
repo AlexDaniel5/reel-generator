@@ -7,6 +7,17 @@ interface Envelope<T> {
   error?: { code: string; message: string };
 }
 
+/** A failed request, with the HTTP status so callers can tell "gone" from "down". */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -16,10 +27,10 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     body = (await res.json()) as Envelope<T>;
   } catch {
-    throw new Error(`Request failed (${res.status}).`);
+    throw new ApiError(`Request failed (${res.status}).`, res.status);
   }
   if (!res.ok || !body.ok || body.data === undefined) {
-    throw new Error(body.error?.message ?? `Request failed (${res.status}).`);
+    throw new ApiError(body.error?.message ?? `Request failed (${res.status}).`, res.status);
   }
   return body.data;
 }

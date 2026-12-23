@@ -2,10 +2,24 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { run, FFMPEG_PATH } from "@/lib/video/ffmpeg";
-import { errors } from "@/lib/errors";
+import { errors, type AppError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 import { parseYouTubeUrl } from "./url";
-import type { VideoSource, VideoSourceProvider } from "./types";
+import { classifyMissingFile, classifyYtdlpError } from "./ytdlp-errors";
+import type { CaptionNeed, VideoSource, VideoSourceProvider } from "./types";
+
+/**
+ * Caption tracks to ask for, best first. Uploaded regional tracks beat "en"
+ * (often auto-generated); "en-orig" is always auto-generated. The list is
+ * explicit because a pattern like "en.*" also matches machine translations,
+ * and every extra track is another request that can trip rate limiting.
+ */
+const CAPTION_LANGS = ["en-US", "en-GB", "en", "en-orig"];
+
+type CaptionResult =
+  | { status: "found"; path: string }
+  | { status: "none" }
+  | { status: "failed"; error: AppError };
 
 export interface YtdlpAuthOptions {
   /** Path to a Netscape-format cookies.txt exported from a signed-in browser. */
@@ -60,7 +74,10 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
     return !!(this.auth.cookiesFile || this.auth.cookiesFromBrowser);
   }
 
-  async getVideo(url: string): Promise<VideoSource> {
+  async getVideo(
+    url: string,
+    { captions: captionNeed = "optional" }: { captions?: CaptionNeed } = {},
+  ): Promise<VideoSource> {
     const { canonicalUrl } = parseYouTubeUrl(url); // validate first
 
     // Large HD downloads go on a roomy disk, not the (possibly tiny) OS temp dir
@@ -73,8 +90,40 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
     // Deterministic output name; yt-dlp fills the extension.
     const outTemplate = path.join(tmpDir, "source.%(ext)s");
 
-    // Download the video only. Subtitles are fetched separately (best-effort)
-    // so a captions hiccup (e.g. a 429 on one language) never fails the video.
+    const dispose = () => fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+
+    try {
+      // Captions first: they take seconds, the video can take many minutes. When
+      // nothing else can supply the words, there is no point downloading it.
+      const captions: CaptionResult =
+        captionNeed === "skip"
+          ? { status: "none" }
+          : await this.fetchCaptions(canonicalUrl, outTemplate, tmpDir);
+      if (captionNeed === "required") {
+        if (captions.status === "none") throw errors.noCaptions();
+        if (captions.status === "failed") throw captions.error;
+      }
+
+      const { file, title } = await this.downloadVideo(canonicalUrl, outTemplate, tmpDir, maxHeight);
+      return {
+        localPath: path.join(tmpDir, file),
+        subtitlePath: captions.status === "found" ? captions.path : undefined,
+        title,
+        dispose,
+      };
+    } catch (e) {
+      await dispose();
+      throw e;
+    }
+  }
+
+  /** Download the video itself and return its file name within `tmpDir`. */
+  private async downloadVideo(
+    canonicalUrl: string,
+    outTemplate: string,
+    tmpDir: string,
+    maxHeight: number,
+  ): Promise<{ file: string; title: string }> {
     const args = [
       ...this.authArgs(),
       "--no-playlist",
@@ -104,50 +153,22 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
       canonicalUrl,
     ];
 
-    let stdout = "";
-    let stderr = "";
-    try {
-      const res = await run(this.binary, args, { timeoutMs: 20 * 60_000 });
-      stdout = res.stdout;
-      stderr = res.stderr;
-    } catch (e) {
-      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-      throw this.mapError(e);
-    }
+    const { stdout, stderr } = await run(this.binary, args, { timeoutMs: 20 * 60_000 }).catch(
+      (e: unknown) => {
+        throw classifyYtdlpError(e, { hasAuth: this.hasAuth });
+      },
+    );
 
     const info = this.parseInfo(stdout);
-    const title = typeof info?.title === "string" ? info.title : "YouTube video";
-
-    // Locate the actual output file: trust yt-dlp's reported path first, then
-    // fall back to the largest non-sidecar file in the temp dir.
-    const media = await this.resolveMediaFile(tmpDir, info);
-    if (!media) {
-      const files = await fs.readdir(tmpDir).catch(() => []);
+    const file = await this.resolveMediaFile(tmpDir, info);
+    if (!file) {
       logger.error("yt-dlp produced no media file", {
-        files,
+        files: await fs.readdir(tmpDir).catch(() => []),
         stderrTail: stderr.slice(-800),
       });
-      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-      throw errors.downloadFailed(this.noFileMessage(stderr));
+      throw classifyMissingFile(`${stdout.slice(0, 4000)}\n${stderr}`);
     }
-
-    // Best-effort: fetch real English captions. Failure here is non-fatal —
-    // the pipeline falls back to its transcription provider.
-    await this.tryFetchSubtitles(canonicalUrl, outTemplate);
-
-    // Prefer a manually-uploaded English track over an auto-generated one.
-    const allFiles = await fs.readdir(tmpDir);
-    const subs = allFiles.filter((f) => f.endsWith(".vtt"));
-    const chosenSub = subs.find((f) => !/auto|a\.en|\.en-orig/i.test(f)) ?? subs[0];
-
-    return {
-      localPath: path.join(tmpDir, media),
-      subtitlePath: chosenSub ? path.join(tmpDir, chosenSub) : undefined,
-      title,
-      dispose: async () => {
-        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-      },
-    };
+    return { file, title: typeof info?.title === "string" ? info.title : "YouTube video" };
   }
 
   private parseInfo(stdout: string): Record<string, unknown> | null {
@@ -196,22 +217,17 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
     return best;
   }
 
-  private noFileMessage(stderr: string): string {
-    const s = stderr.toLowerCase();
-    if (s.includes("no space left") || s.includes("enospc")) {
-      return "The server ran out of disk space while downloading. Free up space (or set VIDEO_WORK_DIR to a larger disk) and try again.";
-    }
-    if (s.includes("max-filesize") || s.includes("larger than")) {
-      return "This video is too large to process. Try a shorter video.";
-    }
-    if (s.includes("requested format is not available") || s.includes("no video formats")) {
-      return "No downloadable video stream was available for this URL.";
-    }
-    return "The download did not produce a usable video file.";
-  }
-
-  /** Fetch English subtitles without downloading the video. Never throws. */
-  private async tryFetchSubtitles(url: string, outTemplate: string): Promise<void> {
+  /**
+   * Fetch English captions without downloading the video. "None exist" and "the
+   * fetch failed" are different outcomes: the first is a fact about the video,
+   * the second is worth retrying, and the user needs to know which it was.
+   */
+  private async fetchCaptions(
+    url: string,
+    outTemplate: string,
+    dir: string,
+  ): Promise<CaptionResult> {
+    let failure: unknown = null;
     try {
       await run(
         this.binary,
@@ -224,12 +240,12 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
           "--skip-download",
           "--write-subs",
           "--write-auto-subs",
-          // Just the primary English track(s) — avoid pulling dozens of
-          // machine-translated variants (which invite rate limiting).
           "--sub-langs",
-          "en,en-orig",
+          CAPTION_LANGS.join(","),
           "--convert-subs",
           "vtt",
+          "--ffmpeg-location",
+          FFMPEG_PATH,
           "-o",
           outTemplate,
           url,
@@ -237,53 +253,36 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
         { timeoutMs: 60_000 },
       );
     } catch (e) {
-      logger.warn("subtitle fetch failed (continuing without captions)", {
-        cause: (e as Error)?.message,
-      });
+      failure = e;
     }
+
+    // yt-dlp exits non-zero if any one track fails, even when it saved another,
+    // so look at what arrived before deciding it failed.
+    const files = (await fs.readdir(dir).catch(() => [])).filter((f) => f.endsWith(".vtt"));
+    for (const lang of CAPTION_LANGS) {
+      const match = files.find((f) => f.endsWith(`.${lang}.vtt`));
+      if (match) return { status: "found", path: path.join(dir, match) };
+    }
+    if (!failure) return { status: "none" };
+
+    const error = this.captionError(failure);
+    logger.warn("caption fetch failed", { code: error.code, message: error.message });
+    return { status: "failed", error };
   }
 
-  private mapError(e: unknown): Error {
-    const err = e as NodeJS.ErrnoException & { stderr?: string };
-    const stderr = String(err?.stderr ?? "").toLowerCase();
-    const msg = String((e as Error)?.message ?? "").toLowerCase();
-    const hay = `${stderr} ${msg}`;
-
-    if (err?.code === "ENOENT") {
-      return errors.downloadFailed(
-        "yt-dlp is not installed or not on PATH. Set VIDEO_SOURCE_PROVIDER=mock for offline development, or install yt-dlp.",
-      );
+  private captionError(e: unknown): AppError {
+    // The caption request also resolves the video, so problems with the video
+    // itself (private, age-restricted, …) surface here first. Report those as
+    // what they are; only failures of the caption download are about captions.
+    const stderr = String((e as { stderr?: string }).stderr ?? "");
+    if (!/unable to download video subtitles/i.test(stderr)) {
+      return classifyYtdlpError(e, { hasAuth: this.hasAuth });
     }
-    if (hay.includes("private video")) return errors.videoPrivate();
-    if (
-      (hay.includes("age") && (hay.includes("confirm") || hay.includes("restricted"))) ||
-      hay.includes("inappropriate for some users")
-    ) {
-      return errors.ageRestricted(
-        this.hasAuth
-          ? "This video is age-restricted and the signed-in account couldn't access it."
-          : "This video is age-restricted. Sign in by providing your YouTube account cookies (set YTDLP_COOKIES_FROM_BROWSER=chrome, or YTDLP_COOKIES_FILE=/path/to/cookies.txt) and try again.",
-      );
-    }
-    if (hay.includes("sign in to confirm") || hay.includes("not a bot")) {
-      return errors.downloadFailed(
-        this.hasAuth
-          ? "YouTube asked for additional verification even with the provided account."
-          : "YouTube requires a signed-in account for this video. Provide your account cookies via YTDLP_COOKIES_FROM_BROWSER or YTDLP_COOKIES_FILE.",
-      );
-    }
-    if (hay.includes("no space left") || hay.includes("enospc")) {
-      return errors.downloadFailed(
-        "The server ran out of disk space while downloading. Free up space (or set VIDEO_WORK_DIR to a larger disk) and try again.",
-      );
-    }
-    if (hay.includes("video unavailable") || hay.includes("removed")) {
-      return errors.downloadFailed("This video is unavailable.");
-    }
-    if (hay.includes("timed out") || hay.includes("network") || hay.includes("resolve host")) {
-      return errors.network();
-    }
-    logger.error("yt-dlp download failed", { stderr: stderr.slice(-1000) });
-    return errors.downloadFailed();
+    return /429|too many requests/i.test(stderr)
+      ? errors.captionsFailed(
+          "YouTube is limiting caption downloads right now, and no transcription service is set up. Wait a few minutes and try again.",
+          e,
+        )
+      : errors.captionsFailed(undefined, e);
   }
 }

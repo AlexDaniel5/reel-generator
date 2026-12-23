@@ -1,4 +1,13 @@
 /**
+ * How much the caller needs the source's own captions:
+ *  - "skip":     not used by this pipeline; don't spend a request on them.
+ *  - "optional": nice to have; speech can be transcribed if they are missing.
+ *  - "required": there is no other source of words, so fail before downloading
+ *                the video if they can't be had.
+ */
+export type CaptionNeed = "skip" | "optional" | "required";
+
+/**
  * Abstraction over obtaining the source video, so nothing downstream cares
  * where it came from (mock, yt-dlp, or a future provider). A provider produces
  * a temporary local file; the caller probes/stores it, then disposes.
@@ -14,11 +23,14 @@ export interface VideoSource {
    * captions without a transcription API.
    */
   subtitlePath?: string;
+  /** True for a generated test video, which has no real speech in it. Only then
+   *  is placeholder transcript text acceptable. */
+  synthetic?: boolean;
   /** Remove any temporary files created by the provider. */
   dispose(): Promise<void>;
 }
 
 export interface VideoSourceProvider {
   readonly name: string;
-  getVideo(url: string): Promise<VideoSource>;
+  getVideo(url: string, options?: { captions?: CaptionNeed }): Promise<VideoSource>;
 }

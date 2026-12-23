@@ -1,10 +1,11 @@
 import { prisma } from "@/lib/db";
 import { errors } from "@/lib/errors";
 import { startRender } from "@/lib/jobs/manager";
+import { createLimiter } from "@/lib/jobs/limiter";
 import { isCaptionStyle, type CaptionStyle } from "@/types";
 
 /** Shape a GeneratedClip row into the UI DTO. */
-function clipDto(c: {
+export function clipDto(c: {
   id: string;
   suggestionId: string | null;
   title: string;
@@ -14,6 +15,7 @@ function clipDto(c: {
   status: string;
   error: string | null;
   storagePath: string | null;
+  updatedAt: Date;
 }) {
   return {
     id: c.id,
@@ -25,14 +27,28 @@ function clipDto(c: {
     status: c.status,
     error: c.error,
     hasVideo: !!c.storagePath,
+    updatedAt: c.updatedAt.toISOString(),
   };
 }
 
+// One at a time, so two quick clicks can't both conclude that no clip exists yet.
+const oneAtATime = createLimiter(1);
+
 /**
- * Create generated clips from selected suggestions and start rendering each.
- * Reuses an existing GeneratedClip for a suggestion if one already exists.
+ * Create clips from selected suggestions and start rendering each. Asking again
+ * for a clip that already exists unchanged (same cut, title and caption style)
+ * returns that clip instead of rendering an identical copy; if its render had
+ * failed, it is retried.
  */
-export async function generateClipsFromSuggestions(
+export function generateClipsFromSuggestions(
+  projectId: string,
+  suggestionIds: string[],
+  captionStyle: CaptionStyle,
+) {
+  return oneAtATime(() => generateClips(projectId, suggestionIds, captionStyle));
+}
+
+async function generateClips(
   projectId: string,
   suggestionIds: string[],
   captionStyle: CaptionStyle,
@@ -44,6 +60,19 @@ export async function generateClipsFromSuggestions(
 
   const created = [];
   for (const s of suggestions) {
+    const existing = await prisma.generatedClip.findFirst({
+      where: {
+        suggestionId: s.id,
+        title: s.title,
+        startSec: s.startSec,
+        endSec: s.endSec,
+        captionStyle,
+      },
+    });
+    if (existing) {
+      created.push(existing.status === "failed" ? await requeueClip(existing.id) : clipDto(existing));
+      continue;
+    }
     const clip = await prisma.generatedClip.create({
       data: {
         projectId,
@@ -59,6 +88,18 @@ export async function generateClipsFromSuggestions(
     created.push(clipDto(clip));
   }
   return created;
+}
+
+/** Render a clip again as it is, e.g. after a failure. */
+export async function requeueClip(clipId: string) {
+  const clip = await prisma.generatedClip.findUnique({ where: { id: clipId } });
+  if (!clip) throw errors.notFound("Clip not found.");
+  const queued = await prisma.generatedClip.update({
+    where: { id: clipId },
+    data: { status: "queued", error: null },
+  });
+  startRender(clipId);
+  return clipDto(queued);
 }
 
 export async function getClip(clipId: string) {

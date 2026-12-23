@@ -3,6 +3,7 @@ import { errors } from "@/lib/errors";
 import { parseYouTubeUrl } from "@/lib/youtube";
 import { startAnalysis } from "@/lib/jobs/manager";
 import { config } from "@/lib/config";
+import { clipDto } from "./clip-service";
 import { isClipCategory, type ClipCategory } from "@/types";
 
 /**
@@ -81,16 +82,6 @@ export async function getProjectDetail(projectId: string) {
       reason: s.reason,
       transcriptPreview: s.transcriptPreview,
     })),
-    clips: project.clips.map((c) => ({
-      id: c.id,
-      suggestionId: c.suggestionId,
-      title: c.title,
-      start: c.startSec,
-      end: c.endSec,
-      captionStyle: c.captionStyle,
-      status: c.status,
-      error: c.error,
-      hasVideo: !!c.storagePath,
-    })),
+    clips: project.clips.map(clipDto),
   };
 }

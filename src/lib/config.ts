@@ -24,14 +24,37 @@ function bool(name: string, fallback: boolean): boolean {
   return /^(1|true|yes|on)$/i.test(v.trim());
 }
 
+/**
+ * A setting that must be one of a fixed set. A typo here used to fall back to
+ * the mock provider without a word, i.e. "yt-dlp" instead of "ytdlp" produced
+ * test-pattern videos, so an unknown value is an error.
+ */
+export function oneOf<T extends string>(name: string, allowed: readonly T[], fallback: T): T {
+  const v = str(name, fallback).trim();
+  if ((allowed as readonly string[]).includes(v)) return v as T;
+  throw new Error(`${name}="${v}" is not valid. Use one of: ${allowed.join(", ")}.`);
+}
+
 export type VideoSourceProviderName = "mock" | "ytdlp";
 export type TranscriptionProviderName = "mock" | "openai";
 export type ClipProviderName = "mock" | "anthropic";
 export type StorageProviderName = "local";
 
+/** Clip length limits, checked together: min must leave room under max. */
+export function clipLimits(): { minSeconds: number; maxSeconds: number } {
+  const minSeconds = num("CLIP_MIN_SECONDS", 10);
+  const maxSeconds = num("CLIP_MAX_SECONDS", 30);
+  if (minSeconds < 1 || maxSeconds <= minSeconds) {
+    throw new Error(
+      `CLIP_MIN_SECONDS (${minSeconds}) must be at least 1 and less than CLIP_MAX_SECONDS (${maxSeconds}).`,
+    );
+  }
+  return { minSeconds, maxSeconds };
+}
+
 export const config = {
   videoSource: {
-    provider: str("VIDEO_SOURCE_PROVIDER", "mock") as VideoSourceProviderName,
+    provider: oneOf<VideoSourceProviderName>("VIDEO_SOURCE_PROVIDER", ["mock", "ytdlp"], "mock"),
     ytdlpPath: str("YTDLP_PATH", "yt-dlp"),
     // Authenticate as your own signed-in YouTube account so content you're
     // entitled to view (e.g. age-restricted) downloads normally. Provide EITHER
@@ -60,17 +83,20 @@ export const config = {
       .filter(Boolean),
   },
   transcription: {
-    provider: str("TRANSCRIPTION_PROVIDER", "mock") as TranscriptionProviderName,
+    provider: oneOf<TranscriptionProviderName>(
+      "TRANSCRIPTION_PROVIDER",
+      ["mock", "openai"],
+      "mock",
+    ),
     apiKey: str("TRANSCRIPTION_API_KEY", ""),
     baseUrl: str("TRANSCRIPTION_BASE_URL", "https://api.openai.com/v1"),
     model: str("TRANSCRIPTION_MODEL", "whisper-1"),
   },
   clips: {
-    provider: str("CLIP_PROVIDER", "mock") as ClipProviderName,
+    provider: oneOf<ClipProviderName>("CLIP_PROVIDER", ["mock", "anthropic"], "mock"),
     apiKey: str("AI_API_KEY", ""),
     model: str("AI_MODEL", "claude-opus-4-8"),
-    minSeconds: num("CLIP_MIN_SECONDS", 10),
-    maxSeconds: num("CLIP_MAX_SECONDS", 30),
+    ...clipLimits(),
     maxSuggestions: num("MAX_CLIP_SUGGESTIONS", 8),
     // Default analysis category for new projects (overridable per project in the
     // create request). "talking" = transcript engine; "smash_ultimate" = gameplay.
@@ -94,8 +120,14 @@ export const config = {
     hudLeft: str("GAMEPLAY_HUD_LEFT", ""), // "x,y,w,h"
     hudRight: str("GAMEPLAY_HUD_RIGHT", ""), // "x,y,w,h"
   },
+  jobs: {
+    // Each render already uses every core, so running many at once only makes
+    // all of them late. 2 gave the shortest average wait when measured.
+    maxRenders: Math.max(1, Math.floor(num("MAX_CONCURRENT_RENDERS", 2))),
+    maxAnalyses: Math.max(1, Math.floor(num("MAX_CONCURRENT_ANALYSES", 2))),
+  },
   storage: {
-    provider: str("STORAGE_PROVIDER", "local") as StorageProviderName,
+    provider: oneOf<StorageProviderName>("STORAGE_PROVIDER", ["local"], "local"),
     // Absolute path to the storage root.
     path: path.resolve(process.cwd(), str("STORAGE_PATH", "./storage")),
   },
@@ -103,7 +135,7 @@ export const config = {
     // "fit"  = show the whole horizontal frame, centered on a solid background
     //          with title/captions on the bands (default).
     // "crop" = zoom/center-crop the frame to fill 9:16.
-    framing: str("VIDEO_FRAMING", "fit") as "fit" | "crop",
+    framing: oneOf<"fit" | "crop">("VIDEO_FRAMING", ["fit", "crop"], "fit"),
     // Background colour for the fit layout's bands.
     bandColor: str("VIDEO_BAND_COLOR", "white"),
   },

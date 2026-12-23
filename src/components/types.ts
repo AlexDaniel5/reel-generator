@@ -30,6 +30,8 @@ export interface ClipDto {
   status: string;
   error: string | null;
   hasVideo: boolean;
+  /** Changes whenever the clip does, so a re-rendered video isn't served from cache. */
+  updatedAt: string;
 }
 
 export interface SourceVideoDto {

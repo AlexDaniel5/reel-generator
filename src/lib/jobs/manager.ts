@@ -4,12 +4,13 @@ import os from "node:os";
 import { prisma } from "@/lib/db";
 import { config } from "@/lib/config";
 import { logger } from "@/lib/logger";
-import { toAppError } from "@/lib/errors";
+import { errors, toAppError } from "@/lib/errors";
 import { getStorage } from "@/lib/storage";
 import { getVideoSourceProvider } from "@/lib/youtube";
 import { getTranscriptionProvider } from "@/lib/transcription";
-import { parseVttToTranscript } from "@/lib/transcription/vtt";
-import { getClipSelectionProvider } from "@/lib/ai";
+import { captionNeed, resolveTranscript } from "@/lib/transcription/resolve";
+import { getClipSelectionProvider, type ClipSelectionProvider } from "@/lib/ai";
+import { enforceClipLimits } from "@/lib/clips/limits";
 import { analyzeGameplay, selectSmashClips, ultimateHudModel } from "@/lib/gameplay";
 import { probeVideo } from "@/lib/video/metadata";
 import { renderClip } from "@/lib/video/render";
@@ -18,6 +19,7 @@ import type { ClipSuggestion, Transcript, VideoMetadata } from "@/types";
 import { isCaptionStyle, isClipCategory } from "@/types";
 import type { HudRegion } from "@/lib/gameplay/types";
 import type { VideoSource } from "@/lib/youtube/types";
+import { createLimiter } from "./limiter";
 import type { ProgressUpdate } from "./types";
 
 /**
@@ -28,8 +30,24 @@ import type { ProgressUpdate } from "./types";
  * mechanical change.
  */
 
-// Guard against launching the same job twice within a process.
-const running = new Set<string>();
+interface ManagerState {
+  /** Analyses in progress or waiting, by project id. */
+  analyses: Set<string>;
+  /** Renders in progress or waiting, by clip id. `again` = asked for since. */
+  renders: Map<string, { again: boolean }>;
+  limitAnalyses: ReturnType<typeof createLimiter>;
+  limitRenders: ReturnType<typeof createLimiter>;
+}
+
+// Next.js can load this module more than once in a process (dev reloads, the
+// startup hook), and the limits only mean something if every copy shares them.
+const holder = globalThis as unknown as { __reelJobs?: ManagerState };
+const state: ManagerState = (holder.__reelJobs ??= {
+  analyses: new Set(),
+  renders: new Map(),
+  limitAnalyses: createLimiter(config.jobs.maxAnalyses),
+  limitRenders: createLimiter(config.jobs.maxRenders),
+});
 
 function sourcePath(projectId: string): string {
   return path.join("projects", projectId, "source.mp4");
@@ -51,10 +69,12 @@ async function setJob(jobId: string, u: ProgressUpdate) {
 
 /** Kick off the analysis pipeline for a project (non-blocking). */
 export function startAnalysis(projectId: string, jobId: string): void {
-  const key = `analyze:${projectId}`;
-  if (running.has(key)) return;
-  running.add(key);
-  void runAnalysis(projectId, jobId).finally(() => running.delete(key));
+  if (state.analyses.has(projectId)) return;
+  state.analyses.add(projectId);
+  void state
+    .limitAnalyses(() => runAnalysis(projectId, jobId))
+    .catch((e) => logger.error("analysis crashed", { projectId, cause: e }))
+    .finally(() => state.analyses.delete(projectId));
 }
 
 async function runAnalysis(projectId: string, jobId: string): Promise<void> {
@@ -62,7 +82,6 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
   if (!project) return;
 
   const storage = getStorage();
-  const source = getVideoSourceProvider();
   const category = isClipCategory(project.category) ? project.category : "talking";
 
   let disposeSource: (() => Promise<void>) | null = null;
@@ -72,14 +91,18 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
     await prisma.project.update({ where: { id: projectId }, data: { status: "downloading" } });
     await setJob(jobId, { status: "downloading", stage: "Fetching video", progress: 10 });
 
-    const video = await source.getVideo(project.url);
+    // Settle anything that would fail later (a missing API key, say) before
+    // spending minutes on the download.
+    const selector = category === "talking" ? getClipSelectionProvider() : null;
+    const video = await getVideoSourceProvider().getVideo(project.url, {
+      captions: category === "smash_ultimate" ? "skip" : captionNeed(getTranscriptionProvider()),
+    });
     disposeSource = video.dispose;
 
     // 2. Probe + persist the source into storage.
     const meta = await probeVideo(video.localPath);
-    const bytes = await fs.readFile(video.localPath);
     const spath = sourcePath(projectId);
-    await storage.save(bytes, spath);
+    await storage.saveFile(video.localPath, spath);
 
     await prisma.sourceVideo.upsert({
       where: { projectId },
@@ -109,14 +132,17 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
     // 3-4. Analyze. The pipeline forks on the project category: talking-head
     // videos go through transcription + the narrative engine; Smash Ultimate
     // videos go through gameplay-signal extraction + the Smash engine.
-    const suggestions =
-      category === "smash_ultimate"
+    const found =
+      selector === null
         ? await analyzeSmash(projectId, jobId, video.localPath, meta)
-        : await analyzeTalking(projectId, jobId, video, meta);
+        : await analyzeTalking(projectId, jobId, video, meta, selector);
+    const suggestions = enforceClipLimits(found, meta.durationSec, config.clips);
 
-    await prisma.clipSuggestion.deleteMany({ where: { projectId } });
-    if (suggestions.length > 0) {
-      await prisma.clipSuggestion.createMany({
+    // 5. Publish the results and "completed" together, so nobody can see one
+    // without the other, even if the process dies right here.
+    await prisma.$transaction([
+      prisma.clipSuggestion.deleteMany({ where: { projectId } }),
+      prisma.clipSuggestion.createMany({
         data: suggestions.map((s, i) => ({
           projectId,
           order: i,
@@ -128,65 +154,56 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
           reason: s.reason,
           transcriptPreview: s.transcriptPreview,
         })),
-      });
-    }
-
-    // 5. Done.
-    await prisma.project.update({
-      where: { id: projectId },
-      data: { status: "completed", error: null },
-    });
-    await setJob(jobId, { status: "completed", stage: "Analysis complete", progress: 100 });
+      }),
+      prisma.job.update({
+        where: { id: jobId },
+        data: { status: "completed", stage: "Analysis complete", progress: 100, error: null },
+      }),
+      prisma.project.update({
+        where: { id: projectId },
+        data: { status: "completed", error: null },
+      }),
+    ]);
     logger.info("analysis complete", { projectId, suggestions: suggestions.length });
   } catch (e) {
     const appErr = toAppError(e);
     logger.error("analysis failed", { projectId, code: appErr.code, cause: appErr.cause });
-    await prisma.project
-      .update({ where: { id: projectId }, data: { status: "failed", error: appErr.message } })
-      .catch(() => {});
-    await setJob(jobId, { status: "failed", stage: appErr.message, progress: 100 }).catch(
-      () => {},
-    );
+    await failAnalysis(projectId, jobId, appErr.message).catch(() => {});
   } finally {
     if (disposeSource) await disposeSource().catch(() => {});
   }
 }
 
+async function failAnalysis(projectId: string, jobId: string, message: string): Promise<void> {
+  await prisma.$transaction([
+    prisma.job.update({
+      where: { id: jobId },
+      data: { status: "failed", stage: message, progress: 100, error: message },
+    }),
+    prisma.project.update({
+      where: { id: projectId },
+      data: { status: "failed", error: message },
+    }),
+  ]);
+}
+
 /**
- * Talking-head analysis: prefer real source captions, else transcribe, then run
- * the narrative clip-selection provider. (Unchanged behaviour, extracted so the
- * category branch reads cleanly.)
+ * Talking-head analysis: get the real words (source captions, else speech-to-
+ * text), then let the clip-selection provider choose moments from them.
  */
 async function analyzeTalking(
   projectId: string,
   jobId: string,
   video: VideoSource,
   meta: VideoMetadata,
+  selector: ClipSelectionProvider,
 ): Promise<ClipSuggestion[]> {
   const transcriber = getTranscriptionProvider();
-  const selector = getClipSelectionProvider();
 
   await prisma.project.update({ where: { id: projectId }, data: { status: "transcribing" } });
   await setJob(jobId, { status: "transcribing", stage: "Transcribing audio", progress: 40 });
 
-  // Prefer real captions from the source (YouTube subtitles) when present;
-  // otherwise fall back to the configured transcription provider.
-  let transcript: Transcript | null = null;
-  if (video.subtitlePath) {
-    try {
-      const vtt = await fs.readFile(video.subtitlePath, "utf8");
-      const parsed = parseVttToTranscript(vtt, meta.durationSec);
-      if (parsed.segments.length > 0) {
-        transcript = parsed;
-        logger.info("using source captions", { projectId, segments: parsed.segments.length });
-      }
-    } catch (e) {
-      logger.warn("failed to parse source captions; falling back", { projectId, cause: e });
-    }
-  }
-  if (!transcript) {
-    transcript = await transcriber.transcribe(video.localPath);
-  }
+  const transcript = await resolveTranscript(video, meta.durationSec, transcriber);
   await prisma.transcript.upsert({
     where: { projectId },
     create: { projectId, language: transcript.language, data: JSON.stringify(transcript) },
@@ -245,33 +262,68 @@ async function analyzeSmash(
   });
 }
 
-/** Kick off a render for one generated clip (non-blocking). */
+/**
+ * Kick off a render for one generated clip (non-blocking). The clip row must
+ * already be "queued". If the clip is rendering now, it renders again after.
+ */
 export function startRender(clipId: string): void {
-  const key = `render:${clipId}`;
-  if (running.has(key)) return;
-  running.add(key);
-  void runRender(clipId).finally(() => running.delete(key));
+  const current = state.renders.get(clipId);
+  if (current) {
+    current.again = true;
+    return;
+  }
+  const entry = { again: false };
+  state.renders.set(clipId, entry);
+  void state
+    .limitRenders(async () => {
+      do {
+        entry.again = false;
+        await runRender(clipId);
+      } while (entry.again);
+      // Same tick as the check above, so a request can't fall in between.
+      state.renders.delete(clipId);
+    })
+    .catch((e) => {
+      state.renders.delete(clipId);
+      logger.error("render crashed", { clipId, cause: e });
+    });
 }
 
 async function runRender(clipId: string): Promise<void> {
   const clip = await prisma.generatedClip.findUnique({ where: { id: clipId } });
-  if (!clip) return;
+  if (!clip || clip.status !== "queued") return; // deleted, or already rendered
+
+  // Change the clip's state only while it is still the one being rendered. An
+  // edit made meanwhile has re-queued it, and that must not be overwritten.
+  const advance = (
+    from: "queued" | "rendering",
+    data: { status: string; storagePath?: string; error: string | null },
+  ) =>
+    prisma.generatedClip.updateMany({
+      where: {
+        id: clipId,
+        status: from,
+        title: clip.title,
+        startSec: clip.startSec,
+        endSec: clip.endSec,
+        captionStyle: clip.captionStyle,
+      },
+      data,
+    });
+
+  const claimed = await advance("queued", { status: "rendering", error: null });
+  if (claimed.count === 0) return; // edited just now; the edit asked for its own render
 
   const storage = getStorage();
 
   try {
-    await prisma.generatedClip.update({
-      where: { id: clipId },
-      data: { status: "rendering", error: null },
-    });
-
     const sourceVideo = await prisma.sourceVideo.findUnique({
       where: { projectId: clip.projectId },
     });
-    if (!sourceVideo) throw toAppError(new Error("Source video is missing."));
+    if (!sourceVideo) throw errors.render("The source video is missing. Analyze it again.");
 
     const localSource = await storage.localPath(sourceVideo.storagePath);
-    if (!localSource) throw toAppError(new Error("Source video file not found in storage."));
+    if (!localSource) throw errors.render("The source video is missing. Analyze it again.");
 
     const transcriptRow = await prisma.transcript.findUnique({
       where: { projectId: clip.projectId },
@@ -304,23 +356,53 @@ async function runRender(clipId: string): Promise<void> {
         outputPath: tmpOut,
       });
 
-      const bytes = await fs.readFile(tmpOut);
       const dest = clipPath(clip.projectId, clip.id);
-      await storage.save(bytes, dest);
-
-      await prisma.generatedClip.update({
-        where: { id: clipId },
-        data: { status: "completed", storagePath: dest, error: null },
-      });
-      logger.info("render complete", { clipId });
+      await storage.saveFile(tmpOut, dest);
+      const { count } = await advance("rendering", { status: "completed", storagePath: dest, error: null });
+      logger.info(count ? "render complete" : "clip was edited during its render", { clipId });
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   } catch (e) {
     const appErr = toAppError(e);
     logger.error("render failed", { clipId, code: appErr.code, cause: appErr.cause });
-    await prisma.generatedClip
-      .update({ where: { id: clipId }, data: { status: "failed", error: appErr.message } })
-      .catch(() => {});
+    await advance("rendering", { status: "failed", error: appErr.message }).catch(() => {});
   }
+}
+
+const INTERRUPTED = "The server restarted while this video was being processed. Please submit it again.";
+
+/**
+ * Settle work that a previous process left unfinished. Jobs live in memory, so
+ * anything still marked as running when the server starts will never move again.
+ *
+ * Renders are short and repeatable, so they resume. An analysis is reported as
+ * failed instead: repeating it means downloading from YouTube again, and doing
+ * that automatically on every start could loop if the video caused the crash.
+ *
+ * Assumes one server process per database, as the rest of this module does.
+ */
+export async function recoverInterruptedJobs(): Promise<{ analyses: number; renders: number }> {
+  const live = [...state.analyses];
+  const jobs = await prisma.job.findMany({
+    where: {
+      type: "analyze",
+      status: { notIn: ["completed", "failed"] },
+      projectId: { notIn: live },
+    },
+  });
+  for (const job of jobs) await failAnalysis(job.projectId, job.id, INTERRUPTED);
+
+  const clips = await prisma.generatedClip.findMany({
+    where: { status: { in: ["queued", "rendering"] }, id: { notIn: [...state.renders.keys()] } },
+    orderBy: { createdAt: "asc" },
+  });
+  for (const clip of clips) {
+    await prisma.generatedClip.update({ where: { id: clip.id }, data: { status: "queued" } });
+    startRender(clip.id);
+  }
+  if (jobs.length + clips.length > 0) {
+    logger.info("recovered interrupted work", { analyses: jobs.length, renders: clips.length });
+  }
+  return { analyses: jobs.length, renders: clips.length };
 }

@@ -67,6 +67,7 @@ export class MockVideoSourceProvider implements VideoSourceProvider {
     return {
       localPath: outPath,
       title: `Sample video (${videoId})`,
+      synthetic: true,
       dispose: async () => {
         await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
       },

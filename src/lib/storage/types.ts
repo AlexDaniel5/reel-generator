@@ -1,3 +1,5 @@
+import type { Readable } from "node:stream";
+
 /**
  * Abstraction over where generated media lives. Paths are always relative,
  * POSIX-style keys (e.g. `projects/<id>/source.mp4`); the provider decides how
@@ -7,6 +9,15 @@ export interface StorageProvider {
   readonly name: string;
   /** Write bytes at `key`, creating any intermediate "directories". */
   save(bytes: Uint8Array, key: string): Promise<void>;
+  /**
+   * Store a file already on local disk. The original stays where it is, and the
+   * contents never pass through memory (a source video can be gigabytes).
+   */
+  saveFile(localPath: string, key: string): Promise<void>;
+  /** Size in bytes, or null when there is no such object. */
+  size(key: string): Promise<number | null>;
+  /** Stream bytes `start`..`end`, both inclusive. */
+  stream(key: string, range: { start: number; end: number }): Readable;
   /** Read the full object at `key`. */
   get(key: string): Promise<Buffer>;
   exists(key: string): Promise<boolean>;

@@ -12,6 +12,8 @@ export const VIDEO_IDS = {
   editingInvalid: "e2e00000053",
   apiJobs: "e2e00000105",
   apiMedia: "e2e00000110",
+  sequenceA: "e2e00000209",
+  sequenceB: "e2e00000252",
   private: PRIVATE_VIDEO_ID,
 } as const;
 

@@ -1,7 +1,10 @@
 import type { CaptionStyle, Transcript, TranscriptWord } from "@/types";
-import { TARGET_HEIGHT, TARGET_WIDTH } from "./framing";
+import { tokenKind, tokenize } from "@/lib/transcription/tokens";
+import { FONT_FAMILY } from "./fonts";
+import { APP_UI, TARGET_HEIGHT, TARGET_WIDTH, type TextRegion } from "./framing";
+import { fitText, type FitBox, type FittedText } from "./text-layout";
 
-/** A single on-screen caption line with clip-relative timing. */
+/** A single on-screen caption with clip-relative timing. */
 export interface CaptionCue {
   start: number; // seconds, relative to clip start
   end: number;
@@ -10,37 +13,102 @@ export interface CaptionCue {
 
 export interface CaptionOptions {
   maxWordsPerCue?: number;
-  maxCharsPerLine?: number;
   maxCueSeconds?: number;
+  /** Whether a caption is short enough to show at full size (see captionFits). */
+  fits?: (text: string) => boolean;
 }
 
 const DEFAULTS: Required<CaptionOptions> = {
   maxWordsPerCue: 5,
-  maxCharsPerLine: 20,
   maxCueSeconds: 3.5,
+  fits: () => true,
 };
 
-/** Collect word-level timestamps overlapping [clipStart, clipEnd]. */
+const PHRASE_PAUSE = 0.8; // a silence (s) that always starts a new caption
+const BRIDGE_GAP = 0.6; // shorter silences: hold the caption instead of blinking
+const LINGER = 0.3; // how long a caption stays up when silence follows
+
+/**
+ * Words spoken inside [clipStart, clipEnd]. A word cut by the clip's edge
+ * belongs to whichever side holds most of it, so a clip never opens with the
+ * tail of the previous sentence on screen.
+ */
 function wordsInRange(
   transcript: Transcript,
   clipStart: number,
   clipEnd: number,
 ): TranscriptWord[] {
-  const out: TranscriptWord[] = [];
-  for (const seg of transcript.segments) {
-    if (seg.words && seg.words.length > 0) {
-      for (const w of seg.words) {
-        if (w.end > clipStart && w.start < clipEnd) out.push(w);
-      }
+  return transcript.segments
+    .flatMap(segmentWords)
+    .filter((w) => {
+      const middle = (w.start + w.end) / 2;
+      return middle >= clipStart && middle < clipEnd && tokenKind(w.text) === "speech";
+    })
+    .sort((a, b) => a.start - b.start);
+}
+
+/** A segment's words, spreading its text evenly when it has no word timings. */
+function segmentWords(seg: Transcript["segments"][number]): TranscriptWord[] {
+  if (seg.words && seg.words.length > 0) return seg.words;
+  const tokens = tokenize(seg.text);
+  const per = Math.max(0.01, seg.end - seg.start) / Math.max(1, tokens.length);
+  return tokens.map((text, i) => ({
+    text,
+    start: seg.start + i * per,
+    end: seg.start + (i + 1) * per,
+  }));
+}
+
+/** Split words where a speaker would: at pauses and punctuation. */
+function phrases(words: TranscriptWord[]): TranscriptWord[][] {
+  const out: TranscriptWord[][] = [];
+  let cur: TranscriptWord[] = [];
+  words.forEach((w, i) => {
+    cur.push(w);
+    const next = words[i + 1];
+    const ends =
+      !next ||
+      next.start - w.end > PHRASE_PAUSE ||
+      /[.!?\u2026]["')\]]*$/.test(w.text) ||
+      (/[,;:]["')\]]*$/.test(w.text) && cur.length >= 3);
+    if (ends) {
+      out.push(cur);
+      cur = [];
     }
-  }
+  });
   return out;
 }
 
 /**
- * Build timed caption cues for a clip. Prefers word-level timestamps; falls
- * back to splitting segment text evenly across the segment's duration when
- * word timings are unavailable.
+ * Cut a phrase into the fewest captions that satisfy the limits, evenly sized:
+ * six words become 3 + 3, not 5 + 1.
+ */
+function splitPhrase(
+  phrase: TranscriptWord[],
+  opts: Required<CaptionOptions>,
+): TranscriptWord[][] {
+  const text = (ws: TranscriptWord[]) => ws.map((w) => w.text).join(" ");
+  for (let n = Math.ceil(phrase.length / opts.maxWordsPerCue); n < phrase.length; n++) {
+    const parts = Array.from({ length: n }, (_, i) =>
+      phrase.slice(
+        Math.round((i * phrase.length) / n),
+        Math.round(((i + 1) * phrase.length) / n),
+      ),
+    );
+    const ok = parts.every(
+      (p) =>
+        p.length <= opts.maxWordsPerCue &&
+        p[p.length - 1]!.end - p[0]!.start <= opts.maxCueSeconds &&
+        opts.fits(text(p)),
+    );
+    if (ok) return parts;
+  }
+  return phrase.map((w) => [w]);
+}
+
+/**
+ * Build timed captions for a clip. Captions never overlap (they share one spot
+ * on screen), and each appears exactly when its first word is spoken.
  */
 export function buildCaptionCues(
   transcript: Transcript,
@@ -49,83 +117,27 @@ export function buildCaptionCues(
   options: CaptionOptions = {},
 ): CaptionCue[] {
   const opts = { ...DEFAULTS, ...options };
-  const words = wordsInRange(transcript, clipStart, clipEnd);
-
-  let rawCues: CaptionCue[];
-  if (words.length > 0) {
-    rawCues = groupWords(words, opts);
-  } else {
-    rawCues = phraseFallback(transcript, clipStart, clipEnd, opts);
-  }
-
-  // Shift to clip-relative time and clamp to the clip window.
-  return rawCues
-    .map((c) => ({
-      text: c.text,
-      start: Math.max(0, c.start - clipStart),
-      end: Math.min(clipEnd - clipStart, c.end - clipStart),
-    }))
+  const groups = phrases(wordsInRange(transcript, clipStart, clipEnd)).flatMap((p) =>
+    splitPhrase(p, opts),
+  );
+  const length = clipEnd - clipStart;
+  return groups
+    .map((words, i) => {
+      const spokenEnd = words[words.length - 1]!.end;
+      const nextStart = groups[i + 1]?.[0]?.start ?? Infinity;
+      const end = nextStart - spokenEnd < BRIDGE_GAP ? nextStart : spokenEnd + LINGER;
+      return {
+        text: words.map((w) => w.text).join(" "),
+        start: Math.max(0, words[0]!.start - clipStart),
+        end: Math.min(length, end - clipStart),
+      };
+    })
     .filter((c) => c.end > c.start && c.text.trim().length > 0);
-}
-
-function groupWords(words: TranscriptWord[], opts: Required<CaptionOptions>): CaptionCue[] {
-  const cues: CaptionCue[] = [];
-  let bucket: TranscriptWord[] = [];
-
-  const flush = () => {
-    if (bucket.length === 0) return;
-    const first = bucket[0]!;
-    const last = bucket[bucket.length - 1]!;
-    cues.push({
-      start: first.start,
-      end: last.end,
-      text: bucket.map((w) => w.text).join(" "),
-    });
-    bucket = [];
-  };
-
-  for (const w of words) {
-    if (bucket.length > 0) {
-      const first = bucket[0]!;
-      const tooLong = w.end - first.start > opts.maxCueSeconds;
-      const tooMany = bucket.length >= opts.maxWordsPerCue;
-      const prev = bucket[bucket.length - 1]!;
-      const bigGap = w.start - prev.end > 0.8;
-      if (tooLong || tooMany || bigGap) flush();
-    }
-    bucket.push(w);
-  }
-  flush();
-  return cues;
-}
-
-function phraseFallback(
-  transcript: Transcript,
-  clipStart: number,
-  clipEnd: number,
-  opts: Required<CaptionOptions>,
-): CaptionCue[] {
-  const cues: CaptionCue[] = [];
-  for (const seg of transcript.segments) {
-    if (seg.end <= clipStart || seg.start >= clipEnd) continue;
-    const tokens = seg.text.trim().split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) continue;
-    const segDur = Math.max(0.01, seg.end - seg.start);
-    const perToken = segDur / tokens.length;
-    for (let i = 0; i < tokens.length; i += opts.maxWordsPerCue) {
-      const chunk = tokens.slice(i, i + opts.maxWordsPerCue);
-      const start = seg.start + i * perToken;
-      const end = seg.start + Math.min(tokens.length, i + chunk.length) * perToken;
-      cues.push({ start, end, text: chunk.join(" ") });
-    }
-  }
-  return cues;
 }
 
 // --- ASS subtitle generation -------------------------------------------------
 
 interface StylePreset {
-  fontName: string;
   fontSize: number;
   primary: string; // &HAABBGGRR
   outline: string;
@@ -142,7 +154,6 @@ interface StylePreset {
 // Presets for the CROP layout: light text with an outline, drawn over the video.
 const STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
   classic: {
-    fontName: "DejaVu Sans",
     fontSize: 78,
     primary: "&H00FFFFFF",
     outline: "&H00000000",
@@ -155,7 +166,6 @@ const STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
     uppercase: false,
   },
   bold: {
-    fontName: "DejaVu Sans",
     fontSize: 96,
     primary: "&H0000F2FF", // bright yellow
     outline: "&H00000000",
@@ -168,7 +178,6 @@ const STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
     uppercase: true,
   },
   minimal: {
-    fontName: "DejaVu Sans",
     fontSize: 66,
     primary: "&H00FFFFFF",
     outline: "&H00000000",
@@ -181,7 +190,6 @@ const STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
     uppercase: false,
   },
   highlight: {
-    fontName: "DejaVu Sans",
     fontSize: 80,
     primary: "&H00FFFFFF",
     outline: "&H00000000",
@@ -195,46 +203,24 @@ const STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
   },
 };
 
+/** Seconds as h:mm:ss.cc. */
 function assTime(seconds: number): string {
-  const s = Math.max(0, seconds);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = Math.floor(s % 60);
-  const cs = Math.round((s - Math.floor(s)) * 100);
-  const pad = (n: number, w = 2) => String(n).padStart(w, "0");
-  return `${h}:${pad(m)}:${pad(sec)}.${pad(Math.min(99, cs))}`;
+  // Subtitles only count in 10 ms steps. Rounding up could miss the frame the
+  // word starts on and show the caption one frame late, so round down.
+  const cs = Math.max(0, Math.floor(seconds * 100 + 1e-6));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${Math.floor(cs / 360000)}:${pad(Math.floor(cs / 6000) % 60)}:${pad(Math.floor(cs / 100) % 60)}.${pad(cs % 100)}`;
 }
 
+/** Make text literal: no override blocks, and no "\\N"-style escapes. */
 function escapeAssText(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/[{}]/g, "").replace(/\r?\n/g, " ").trim();
-}
-
-/** Insert \N line breaks so no line exceeds maxChars, up to 2 lines. */
-function wrapText(text: string, maxChars: number): string {
-  const words = text.split(/\s+/);
-  const lines: string[] = [];
-  let line = "";
-  for (const w of words) {
-    if (line.length === 0) line = w;
-    else if ((line + " " + w).length <= maxChars) line += " " + w;
-    else {
-      lines.push(line);
-      line = w;
-    }
-  }
-  if (line) lines.push(line);
-  // Cap at 2 lines; anything extra folds onto the last line.
-  if (lines.length > 2) {
-    return [lines[0], lines.slice(1).join(" ")].join("\\N");
-  }
-  return lines.join("\\N");
+  return text.replace(/[{}]/g, "").replace(/\\/g, "\\\u2060").replace(/\s+/g, " ").trim();
 }
 
 // Presets for the FIT layout: dark text drawn on the solid bands above/below
 // the video. Positioned per-event with \pos, so marginV is unused here.
 const FIT_STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
   classic: {
-    fontName: "DejaVu Sans",
     fontSize: 74,
     primary: "&H00222222", // near-black
     outline: "&H00FFFFFF",
@@ -247,7 +233,6 @@ const FIT_STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
     uppercase: false,
   },
   bold: {
-    fontName: "DejaVu Sans",
     fontSize: 90,
     primary: "&H00141414",
     outline: "&H00FFFFFF",
@@ -260,7 +245,6 @@ const FIT_STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
     uppercase: true,
   },
   minimal: {
-    fontName: "DejaVu Sans",
     fontSize: 60,
     primary: "&H00555555", // grey
     outline: "&H00FFFFFF",
@@ -273,7 +257,6 @@ const FIT_STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
     uppercase: false,
   },
   highlight: {
-    fontName: "DejaVu Sans",
     fontSize: 76,
     primary: "&H00FFFFFF", // white text on an accent box
     outline: "&H00213CCE", // vermilion (BGR) — box colour via BorderStyle 3
@@ -287,114 +270,134 @@ const FIT_STYLE_PRESETS: Record<CaptionStyle, StylePreset> = {
   },
 };
 
-export interface FitGeometry {
-  titleY: number; // vertical centre of the top band (PlayRes coords)
-  captionY: number; // vertical centre of the bottom band
-}
+export type CaptionLayout = "crop" | "fit";
 
 export interface AssOptions {
   style: CaptionStyle;
   title?: string;
   titleDurationSec?: number; // crop layout only: how long the title shows
   clipDurationSec: number;
-  layout?: "crop" | "fit";
-  fit?: FitGeometry;
+  /** Bands around a fitted video. Omit for the crop layout (text over video). */
+  regions?: { title: TextRegion; caption: TextRegion };
 }
 
-const HEADER = [
-  "[Script Info]",
-  "ScriptType: v4.00+",
-  `PlayResX: ${TARGET_WIDTH}`,
-  `PlayResY: ${TARGET_HEIGHT}`,
-  "ScaledBorderAndShadow: yes",
-  "WrapStyle: 2",
-];
+const MAX_CAPTION_LINES = 2;
+
+function presetFor(style: CaptionStyle, layout: CaptionLayout): StylePreset {
+  const presets = layout === "fit" ? FIT_STYLE_PRESETS : STYLE_PRESETS;
+  return presets[style] ?? presets.classic;
+}
+
+function captionBox(preset: StylePreset, maxWidth: number, maxHeight: number): FitBox {
+  return {
+    maxWidth: maxWidth - 2 * (preset.outlineWidth + preset.shadow),
+    maxHeight,
+    weight: preset.bold ? "bold" : "regular",
+    fontSize: preset.fontSize,
+    minFontSize: 32,
+    preferredLines: MAX_CAPTION_LINES,
+  };
+}
+
+const CAPTION_WIDTH = TARGET_WIDTH - 2 * APP_UI.side;
+
+/** Does this caption fit on two lines without shrinking? */
+export function captionFits(style: CaptionStyle, layout: CaptionLayout) {
+  const preset = presetFor(style, layout);
+  const box = captionBox(preset, CAPTION_WIDTH, Infinity);
+  return (text: string): boolean => {
+    const { lines, fontSize } = fitText(preset.uppercase ? text.toUpperCase() : text, box);
+    return fontSize === preset.fontSize && lines.length <= MAX_CAPTION_LINES;
+  };
+}
+
+/** Lines joined for ASS, overriding the style's font size only when it shrank. */
+function assLines({ lines, fontSize }: FittedText, styleSize: number): string {
+  const size = fontSize === styleSize ? "" : `{\\fs${fontSize}}`;
+  return size + lines.join("\\N");
+}
+
+const TITLE = {
+  fit: { fontSize: 64, minFontSize: 36 },
+  crop: { fontSize: 72, minFontSize: 40 },
+};
 
 /**
- * Render caption cues (plus a hook/title) as an ASS subtitle document sized to
- * the 1080x1920 output. Two layouts:
- *  - "crop": light captions with an outline, drawn over the video.
- *  - "fit":  dark captions positioned on the solid bands around the video.
+ * Render captions plus a hook/title as an ASS document sized to the 1080x1920
+ * output. Text is measured before it is placed: titles wrap and shrink to stay
+ * entirely inside their region, whatever their length.
+ *  - with `regions`: dark text on the solid bands around a fitted video
+ *  - without:        light outlined text drawn over a cropped video
  */
 export function renderAss(cues: CaptionCue[], opts: AssOptions): string {
-  if (opts.layout === "fit" && opts.fit) return renderFit(cues, opts, opts.fit);
-  return renderCrop(cues, opts);
-}
+  const { regions } = opts;
+  const layout: CaptionLayout = regions ? "fit" : "crop";
+  const preset = presetFor(opts.style, layout);
+  const titleSize = TITLE[layout].fontSize;
 
-function renderCrop(cues: CaptionCue[], opts: AssOptions): string {
-  const preset = STYLE_PRESETS[opts.style] ?? STYLE_PRESETS.classic;
-  const maxChars = opts.style === "minimal" ? 26 : 20;
+  const captionStyle = [
+    "Caption", FONT_FAMILY, preset.fontSize, preset.primary, "&H000000FF", preset.outline,
+    preset.back, preset.bold, 0, 0, 0, 100, 100, 0, 0, preset.borderStyle, preset.outlineWidth,
+    preset.shadow, regions ? 5 : 2, 0, 0, regions ? 0 : Math.max(preset.marginV, APP_UI.bottom), 1,
+  ];
+  const titleStyle = regions
+    ? ["Title", FONT_FAMILY, titleSize, "&H00161616", "&H000000FF", "&H00FFFFFF", "&H00000000",
+        -1, 0, 0, 0, 100, 100, 0, 0, 1, 0, 0, 5, 0, 0, 0, 1]
+    : ["Title", FONT_FAMILY, titleSize, "&H0000FFFF", "&H000000FF", "&H00000000", "&H80000000",
+        -1, 0, 0, 0, 100, 100, 0, 0, 1, 6, 2, 8, 0, 0, APP_UI.top + 10, 1];
 
-  const header = [
-    ...HEADER,
+  // In the fit layout each event is centred in its region.
+  const place = (r: TextRegion | undefined) =>
+    r ? `{\\an5\\pos(${TARGET_WIDTH / 2},${Math.round((r.top + r.bottom) / 2)})}` : "";
+  const height = (r: TextRegion | undefined, fallback: number) => (r ? r.bottom - r.top : fallback);
+
+  const events: string[] = [];
+  const title = escapeAssText(opts.title ?? "").toUpperCase();
+  if (title) {
+    const fitted = fitText(title, {
+      ...TITLE[layout],
+      maxWidth: (regions?.title.maxWidth ?? TARGET_WIDTH - 2 * 60) - (regions ? 0 : 16),
+      maxHeight: height(regions?.title, 400),
+      weight: "bold",
+      preferredLines: 3,
+    });
+    const shownFor = regions
+      ? opts.clipDurationSec
+      : Math.min(opts.clipDurationSec, opts.titleDurationSec ?? 4);
+    events.push(
+      `Dialogue: 0,${assTime(0)},${assTime(shownFor)},Title,,0,0,0,,${place(regions?.title)}${assLines(fitted, titleSize)}`,
+    );
+  }
+
+  const box = captionBox(
+    preset,
+    regions?.caption.maxWidth ?? CAPTION_WIDTH,
+    height(regions?.caption, 400),
+  );
+  for (const cue of cues) {
+    const text = escapeAssText(cue.text);
+    const fitted = fitText(preset.uppercase ? text.toUpperCase() : text, box);
+    events.push(
+      `Dialogue: 0,${assTime(cue.start)},${assTime(cue.end)},Caption,,0,0,0,,${place(regions?.caption)}${assLines(fitted, preset.fontSize)}`,
+    );
+  }
+
+  return [
+    "[Script Info]",
+    "ScriptType: v4.00+",
+    `PlayResX: ${TARGET_WIDTH}`,
+    `PlayResY: ${TARGET_HEIGHT}`,
+    "ScaledBorderAndShadow: yes",
+    "WrapStyle: 2", // we choose every line break
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Caption,${preset.fontName},${preset.fontSize},${preset.primary},&H000000FF,${preset.outline},${preset.back},${preset.bold},0,0,0,100,100,0,0,${preset.borderStyle},${preset.outlineWidth},${preset.shadow},2,80,80,${preset.marginV},1`,
-    `Style: Title,${preset.fontName},72,&H0000FFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,60,60,140,1`,
+    `Style: ${captionStyle.join(",")}`,
+    `Style: ${titleStyle.join(",")}`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-  ];
-
-  const events: string[] = [];
-  if (opts.title && opts.title.trim()) {
-    const titleDur = Math.min(
-      opts.clipDurationSec,
-      opts.titleDurationSec ?? Math.min(4, opts.clipDurationSec),
-    );
-    const titleText = wrapText(escapeAssText(opts.title.toUpperCase()), 24);
-    events.push(`Dialogue: 0,${assTime(0)},${assTime(titleDur)},Title,,0,0,0,,${titleText}`);
-  }
-  for (const cue of cues) {
-    let text = escapeAssText(cue.text);
-    if (preset.uppercase) text = text.toUpperCase();
-    events.push(
-      `Dialogue: 0,${assTime(cue.start)},${assTime(cue.end)},Caption,,0,0,0,,${wrapText(text, maxChars)}`,
-    );
-  }
-  return [...header, ...events, ""].join("\n");
-}
-
-function renderFit(cues: CaptionCue[], opts: AssOptions, fit: FitGeometry): string {
-  const preset = FIT_STYLE_PRESETS[opts.style] ?? FIT_STYLE_PRESETS.classic;
-  const titlePreset = FIT_STYLE_PRESETS.bold; // headline is always strong/dark
-  const maxChars =
-    opts.style === "minimal" ? 30 : opts.style === "bold" ? 20 : 24;
-  const cx = Math.round(TARGET_WIDTH / 2);
-
-  const header = [
-    ...HEADER,
+    ...events,
     "",
-    "[V4+ Styles]",
-    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    // Alignment 5 = middle-centre; \pos below places each line precisely.
-    `Style: Caption,${preset.fontName},${preset.fontSize},${preset.primary},&H000000FF,${preset.outline},${preset.back},${preset.bold},0,0,0,100,100,0,0,${preset.borderStyle},${preset.outlineWidth},${preset.shadow},5,40,40,0,1`,
-    `Style: Title,${titlePreset.fontName},64,&H00161616,&H000000FF,&H00FFFFFF,&H00000000,-1,0,0,0,100,100,0,0,1,0,0,5,40,40,0,1`,
-    "",
-    "[Events]",
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-  ];
-
-  const events: string[] = [];
-
-  // Headline sits on the top band for the whole clip.
-  if (opts.title && opts.title.trim()) {
-    const titleText = wrapText(escapeAssText(opts.title.toUpperCase()), 22);
-    events.push(
-      `Dialogue: 0,${assTime(0)},${assTime(opts.clipDurationSec)},Title,,0,0,0,,{\\an5\\pos(${cx},${fit.titleY})}${titleText}`,
-    );
-  }
-
-  // Captions sit on the bottom band, timed to the speech.
-  for (const cue of cues) {
-    let text = escapeAssText(cue.text);
-    if (preset.uppercase) text = text.toUpperCase();
-    const wrapped = wrapText(text, maxChars);
-    events.push(
-      `Dialogue: 0,${assTime(cue.start)},${assTime(cue.end)},Caption,,0,0,0,,{\\an5\\pos(${cx},${fit.captionY})}${wrapped}`,
-    );
-  }
-
-  return [...header, ...events, ""].join("\n");
+  ].join("\n");
 }

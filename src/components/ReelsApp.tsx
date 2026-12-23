@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { api, mediaUrl } from "./api";
-import type { ProjectDetailDto } from "./types";
+import { clipSummary, phaseOf } from "./project-state";
+import { useProject } from "./useProject";
 import { UrlForm } from "./UrlForm";
 import { JobProgress } from "./JobProgress";
 import { SuggestionRow } from "./SuggestionCard";
@@ -11,16 +12,6 @@ import { CaptionStylePicker } from "./CaptionStylePicker";
 import { Button } from "./ui/button";
 import { formatDuration } from "@/utils/format";
 import type { CaptionStyle, ClipCategory } from "@/types";
-
-type Phase = "idle" | "analyzing" | "ready" | "error";
-
-/** Mirror the open project into `?project=<id>` so a reload restores it. */
-function setProjectParam(id: string | null) {
-  const url = new URL(window.location.href);
-  if (id) url.searchParams.set("project", id);
-  else url.searchParams.delete("project");
-  window.history.replaceState(null, "", url);
-}
 
 /** Numbered section header with a hairline rule; the index hangs left on wide screens. */
 function SectionHead({
@@ -44,82 +35,35 @@ function SectionHead({
 }
 
 export function ReelsApp() {
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [projectId, setProjectId] = useState<string | null>(null);
-  const [project, setProject] = useState<ProjectDetailDto | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { open, openProject, refresh, connectionLost } = useProject();
+  const [submitting, setSubmitting] = useState(false);
+  /** A problem with something the user just did; analysis errors come from the server. */
+  const [actionError, setActionError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>("classic");
   const [busyGenerate, setBusyGenerate] = useState(false);
 
-  const refresh = useCallback(async (id: string) => {
-    try {
-      const p = await api.getProject(id);
-      setProject(p);
-      if (p.status === "completed") setPhase((prev) => (prev === "analyzing" ? "ready" : prev));
-      if (p.status === "failed") {
-        setPhase("error");
-        setError(p.error ?? "Analysis failed.");
-      }
-    } catch {
-      /* transient — keep polling */
-    }
-  }, []);
-
-  // Restore the project named in the URL (e.g. after a reload).
-  useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get("project");
-    if (!id) return;
-    let cancelled = false;
-    api
-      .getProject(id)
-      .then((p) => {
-        if (cancelled) return;
-        setProjectId(id);
-        setProject(p);
-        if (p.status === "completed") {
-          setPhase("ready");
-        } else if (p.status === "failed") {
-          setPhase("error");
-          setError(p.error ?? "Analysis failed.");
-        } else {
-          setPhase("analyzing");
-        }
-      })
-      .catch(() => {
-        // Unknown or deleted project — fall back to a fresh start.
-        if (!cancelled) setProjectParam(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const shouldPoll =
-    phase === "analyzing" ||
-    !!project?.clips.some((c) => c.status === "queued" || c.status === "rendering");
-
-  useEffect(() => {
-    if (!projectId) return;
-    void refresh(projectId);
-    if (!shouldPoll) return;
-    const iv = setInterval(() => void refresh(projectId), 1800);
-    return () => clearInterval(iv);
-  }, [projectId, shouldPoll, refresh]);
+  const project = open?.data ?? null;
+  const projectId = open?.id ?? null;
+  const phase = phaseOf(open);
+  const working = submitting || phase === "analyzing" || phase === "loading";
+  const error =
+    actionError ??
+    (phase === "failed" ? (project?.error ?? "Analysis failed.") : null) ??
+    (connectionLost ? "Lost contact with the server. Still trying…" : null);
 
   async function onAnalyze(url: string, category: ClipCategory) {
-    setError(null);
-    setProject(null);
-    setSelected(new Set());
-    setPhase("analyzing");
+    setActionError(null);
+    setSubmitting(true);
     try {
       const { projectId: id } = await api.createProject(url, category);
-      setProjectId(id);
-      setProjectParam(id);
+      setSelected(new Set());
+      openProject(id);
     } catch (e) {
-      setProjectParam(null);
-      setPhase("error");
-      setError(e instanceof Error ? e.message : "Could not start analysis.");
+      // Nothing was started, so whatever was open stays open.
+      setActionError(e instanceof Error ? e.message : "Could not start analysis.");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -135,13 +79,13 @@ export function ReelsApp() {
   async function generate(ids: string[]) {
     if (!projectId || ids.length === 0) return;
     setBusyGenerate(true);
-    setError(null);
+    setActionError(null);
     try {
       await api.generateClips(projectId, ids, captionStyle);
       setSelected(new Set());
       await refresh(projectId);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not generate clips.");
+      setActionError(e instanceof Error ? e.message : "Could not generate clips.");
     } finally {
       setBusyGenerate(false);
     }
@@ -158,22 +102,22 @@ export function ReelsApp() {
 
   async function retryClip(clipId: string) {
     if (!projectId) return;
-    await api.rerenderClip(clipId);
-    await refresh(projectId);
+    setActionError(null);
+    try {
+      await api.rerenderClip(clipId);
+      await refresh(projectId);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Could not retry the clip.");
+    }
   }
 
   function reset() {
-    setProjectParam(null);
-    setPhase("idle");
-    setProjectId(null);
-    setProject(null);
+    openProject(null);
     setSelected(new Set());
-    setError(null);
+    setActionError(null);
   }
 
   const durationSec = project?.sourceVideo?.durationSec ?? 0;
-  const showResults =
-    project && (phase === "ready" || phase === "analyzing") && project.sourceVideo;
 
   return (
     <main className="mx-auto max-w-[60rem] px-5 pb-24 pt-12 sm:px-8 sm:pt-16">
@@ -201,9 +145,9 @@ export function ReelsApp() {
           YouTube URL
         </label>
         <div className="mt-2">
-          <UrlForm onSubmit={onAnalyze} disabled={phase === "analyzing"} />
+          <UrlForm onSubmit={onAnalyze} disabled={working} />
         </div>
-        {(phase === "ready" || phase === "error") && (
+        {!working && (open || actionError) && (
           <button
             onClick={reset}
             className="mt-3 font-mono text-[11px] uppercase tracking-wider text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground"
@@ -222,14 +166,14 @@ export function ReelsApp() {
         </div>
       )}
 
-      {phase === "analyzing" && (
+      {(submitting || phase === "analyzing") && (
         <section className="mt-8 max-w-2xl">
-          <JobProgress job={project?.job ?? null} />
+          <JobProgress job={submitting ? null : (project?.job ?? null)} />
         </section>
       )}
 
       {/* 01 — Source */}
-      {showResults && project?.sourceVideo && (
+      {(phase === "ready" || phase === "analyzing") && project?.sourceVideo && (
         <section className="mt-16">
           <SectionHead index="01" title="Source" />
           <div className="flex flex-col gap-6 sm:flex-row sm:items-start">
@@ -317,7 +261,7 @@ export function ReelsApp() {
       {/* 03 — Your clips (contact sheet) */}
       {project && project.clips.length > 0 && (
         <section className="mt-16">
-          <SectionHead index="03" title="Your clips" meta={`${project.clips.length} rendered`} />
+          <SectionHead index="03" title="Your clips" meta={clipSummary(project.clips)} />
           <div className="grid grid-cols-1 gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
             {project.clips.map((c) => (
               <GeneratedClipCard

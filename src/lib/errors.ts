@@ -11,6 +11,8 @@ export type AppErrorCode =
   | "VIDEO_AGE_RESTRICTED"
   | "DOWNLOAD_FAILED"
   | "NETWORK_ERROR"
+  | "NO_CAPTIONS"
+  | "CAPTIONS_FAILED"
   | "TRANSCRIPTION_FAILED"
   | "AI_FAILED"
   | "FFMPEG_FAILED"
@@ -49,6 +51,13 @@ export const errors = {
     new AppError("DOWNLOAD_FAILED", msg, 502, cause),
   network: (msg = "A network error occurred. Please try again.", cause?: unknown) =>
     new AppError("NETWORK_ERROR", msg, 502, cause),
+  noCaptions: (
+    msg = "This video has no English captions, and no transcription service is set up. Try a video with captions, or set TRANSCRIPTION_PROVIDER and TRANSCRIPTION_API_KEY in .env.",
+  ) => new AppError("NO_CAPTIONS", msg, 422),
+  captionsFailed: (
+    msg = "This video's captions could not be downloaded. Please try again.",
+    cause?: unknown,
+  ) => new AppError("CAPTIONS_FAILED", msg, 502, cause),
   transcription: (msg = "Transcription failed.", cause?: unknown) =>
     new AppError("TRANSCRIPTION_FAILED", msg, 502, cause),
   ai: (msg = "AI clip detection failed.", cause?: unknown) =>

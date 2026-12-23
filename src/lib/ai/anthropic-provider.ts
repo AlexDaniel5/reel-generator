@@ -3,7 +3,25 @@ import { errors } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 import type { ClipSuggestion, Transcript } from "@/types";
 import type { ClipSelectionOptions, ClipSelectionProvider } from "./types";
-import { buildSentences, dedupeClips, refineBoundaries, sliceText } from "./narrative";
+import {
+  buildSentences,
+  dedupeClips,
+  refineBoundaries,
+  textBetween,
+  type Sentence,
+} from "./narrative";
+
+/**
+ * Room for the reply. Only tokens actually produced are billed; a tight limit
+ * saves nothing and cuts the JSON off mid-way, which loses the whole answer.
+ */
+const MAX_REPLY_TOKENS = 16_000;
+
+/**
+ * The model rates how well each moment stands alone. Below this it is telling us
+ * a viewer won't follow the clip, so no amount of excitement should rank it.
+ */
+const MIN_STANDALONE = 40;
 
 /**
  * A semantic "moment" the model found in the transcript. It deliberately
@@ -23,10 +41,8 @@ interface RawMoment {
   hookScore?: number;
   contentScore?: number;
   peakScore?: number;
-  narrativeCoherence?: number;
   standalone?: number;
   viralPotential?: number;
-  endsOnConclusion?: boolean;
   reason?: string;
 }
 
@@ -50,7 +66,8 @@ export class AnthropicClipSelectionProvider implements ClipSelectionProvider {
     durationSec: number,
     options: ClipSelectionOptions,
   ): Promise<ClipSuggestion[]> {
-    const transcriptText = this.formatTranscript(transcript);
+    const sentences = buildSentences(transcript);
+    if (sentences.length === 0) return []; // nothing was said; nothing to ask about
 
     const system = [
       "You are an expert short-form video editor who cuts Shorts/Reels/TikToks",
@@ -78,9 +95,10 @@ export class AnthropicClipSelectionProvider implements ClipSelectionProvider {
       '{"moments":[{"kind":string,"ideaStart":number,"peakStart":number,',
       '"peakEnd":number,"resolutionEnd":number,"title":string,"hook":string,',
       '"hookScore":number,"contentScore":number,"peakScore":number,',
-      '"narrativeCoherence":number,"standalone":number,"viralPotential":number,',
-      '"endsOnConclusion":boolean,"reason":string}]}',
-      "All timestamps are seconds into the video. All *Score fields are 0-100.",
+      '"standalone":number,"viralPotential":number,"reason":string}]}',
+      "All timestamps are seconds into the video. All *Score fields, standalone",
+      "and viralPotential are 0-100. standalone is how well a viewer who has never",
+      "seen the video would follow the clip.",
       'kind is one of: "story","insight","question_answer","argument","anecdote",',
       '"joke","hot_take","how_to","emotional". title is a punchy headline.',
       `Return at most ${options.maxSuggestions} moments, best first.`,
@@ -89,35 +107,63 @@ export class AnthropicClipSelectionProvider implements ClipSelectionProvider {
     const user = [
       `Video duration: ${durationSec.toFixed(1)}s.`,
       "Timestamped transcript (each line: [start-end] text):",
-      transcriptText,
+      this.formatTranscript(sentences),
     ].join("\n");
 
-    let text: string;
+    let res: Anthropic.Message;
     try {
-      const res = await this.client.messages.create({
+      res = await this.client.messages.create({
         model: this.model,
-        max_tokens: 3000,
+        max_tokens: MAX_REPLY_TOKENS,
         system,
         messages: [{ role: "user", content: user }],
       });
-      text = res.content
-        .map((b) => (b.type === "text" ? b.text : ""))
-        .join("")
-        .trim();
     } catch (e) {
-      throw errors.ai("The AI clip detection request failed.", e);
+      throw this.requestError(e);
     }
 
-    const moments = this.parseJson(text);
-    return this.refineAndScore(moments, transcript, durationSec, options);
+    const stop: string | null = res.stop_reason;
+    if (stop === "refusal") throw errors.ai("The AI declined to analyze this video.");
+    if (stop === "max_tokens") {
+      throw errors.ai("The AI's answer was cut off. Try lowering MAX_CLIP_SUGGESTIONS.");
+    }
+    logger.info("AI clip detection", {
+      model: this.model,
+      inputTokens: res.usage.input_tokens,
+      outputTokens: res.usage.output_tokens,
+    });
+
+    const text = res.content
+      .map((b) => (b.type === "text" ? b.text : ""))
+      .join("")
+      .trim();
+    return this.refineAndScore(this.parseJson(text), sentences, durationSec, options);
   }
 
-  private formatTranscript(transcript: Transcript): string {
-    const lines = transcript.segments.map(
-      (s) => `[${s.start.toFixed(1)}-${s.end.toFixed(1)}] ${s.text}`,
-    );
-    const joined = lines.join("\n");
-    return joined.length > 24000 ? joined.slice(0, 24000) : joined;
+  /** Say what the user can do about it, when there is something. */
+  private requestError(e: unknown) {
+    const status = e instanceof Anthropic.APIError ? e.status : undefined;
+    if (status === 401 || status === 403) {
+      return errors.ai("The AI service rejected the API key. Check AI_API_KEY in .env.", e);
+    }
+    if (status === 404) {
+      return errors.ai(`The AI model "${this.model}" was not found. Check AI_MODEL in .env.`, e);
+    }
+    if (status === 429 || status === 529) {
+      return errors.ai("The AI service is busy or rate-limited. Please try again shortly.", e);
+    }
+    return errors.ai("The AI clip detection request failed.", e);
+  }
+
+  /**
+   * One line per sentence, so the times the model picks from are places a clip
+   * can actually start or end. The whole transcript is sent: an hour of speech is
+   * about 20k tokens, and cutting it off hides the rest of the video.
+   */
+  private formatTranscript(sentences: Sentence[]): string {
+    return sentences
+      .map((s) => `[${s.start.toFixed(1)}-${s.end.toFixed(1)}] ${s.text}`)
+      .join("\n");
   }
 
   private parseJson(text: string): RawMoment[] {
@@ -144,12 +190,10 @@ export class AnthropicClipSelectionProvider implements ClipSelectionProvider {
    */
   private refineAndScore(
     moments: RawMoment[],
-    transcript: Transcript,
+    sentences: Sentence[],
     durationSec: number,
     options: ClipSelectionOptions,
   ): ClipSuggestion[] {
-    const sentences = buildSentences(transcript);
-
     interface Cand {
       start: number;
       end: number;
@@ -164,40 +208,33 @@ export class AnthropicClipSelectionProvider implements ClipSelectionProvider {
 
     for (const m of moments) {
       const peakStart = num(m.peakStart ?? m.ideaStart);
-      const peakEnd = num(m.peakEnd ?? m.peakStart ?? m.ideaStart);
-      const ideaStart = num(m.ideaStart ?? m.peakStart);
-      const resolutionEnd = num(m.resolutionEnd ?? m.peakEnd ?? m.peakStart);
-      if (peakStart === null) continue;
-
-      let start: number;
-      let end: number;
-      let endingQuality = 0;
-      let text: string;
-
-      if (sentences.length > 0) {
-        const refined = refineBoundaries({
-          sentences,
-          roughStart: ideaStart ?? peakStart,
-          roughEnd: resolutionEnd ?? peakEnd ?? peakStart,
-          peakStart,
-          peakEnd: peakEnd ?? peakStart,
-          minSeconds: options.minSeconds,
-          maxSeconds: options.maxSeconds,
-          durationSec,
-        });
-        if (!refined) continue;
-        start = refined.start;
-        end = refined.end;
-        endingQuality = refined.endingQuality;
-        text = sliceText(sentences, refined.startIdx, refined.endIdx);
-      } else {
-        // No word timings to snap to — fall back to the model's raw span.
-        start = Math.max(0, ideaStart ?? peakStart);
-        end = Math.min(durationSec || (resolutionEnd ?? peakStart), resolutionEnd ?? peakStart);
-        text = (m.hook ?? m.title ?? "").toString();
+      if (peakStart === null || peakStart < 0 || peakStart > durationSec) {
+        // Not a moment in this video; snapping it to the nearest sentence would
+        // produce an unrelated clip under this title.
+        logger.warn("ignored an AI moment outside the video", { peakStart, title: m.title });
+        continue;
       }
+      if (m.standalone !== undefined && clamp100(m.standalone) < MIN_STANDALONE) {
+        logger.info("skipped an AI moment that needs prior context", { title: m.title });
+        continue;
+      }
+      const peakEnd = Math.max(peakStart, num(m.peakEnd) ?? peakStart);
+      const resolution = num(m.resolutionEnd);
 
-      if (end - start < Math.min(3, options.minSeconds)) continue;
+      const refined = refineBoundaries({
+        sentences,
+        roughStart: Math.min(peakStart, num(m.ideaStart) ?? peakStart),
+        // An idea can't resolve before its peak; treat that as "not given".
+        resolutionEnd: resolution !== null && resolution >= peakStart ? resolution : undefined,
+        peakStart,
+        peakEnd,
+        minSeconds: options.minSeconds,
+        maxSeconds: options.maxSeconds,
+        durationSec,
+      });
+      if (!refined) continue;
+      const { start, end, endingQuality } = refined;
+      const text = textBetween(sentences, start, end);
 
       // Composite 0-100: the model's content/hook/viral judgment plus the
       // measured ending quality (so a satisfying resolution is rewarded).
@@ -245,6 +282,7 @@ export class AnthropicClipSelectionProvider implements ClipSelectionProvider {
 }
 
 function num(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }

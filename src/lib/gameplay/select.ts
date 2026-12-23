@@ -39,11 +39,6 @@ interface Candidate {
   preview: string;
 }
 
-function nearestCutBefore(cuts: number[], t: number, within: number): number | null {
-  let best: number | null = null;
-  for (const c of cuts) if (c <= t && t - c <= within) best = c;
-  return best;
-}
 function nearestCutAfter(cuts: number[], t: number, within: number): number | null {
   for (const c of cuts) if (c >= t && c - t <= within) return c;
   return null;
@@ -84,6 +79,20 @@ function fitWindow(
   return { start, end };
 }
 
+/**
+ * End no later than a scene cut, so the clip doesn't bleed into a replay or
+ * menu. If that makes it too short, open earlier rather than give up the cut.
+ */
+function endAtCut(
+  window: { start: number; end: number },
+  cut: number | null,
+  minSeconds: number,
+): { start: number; end: number } {
+  if (cut === null || cut <= window.start || cut >= window.end) return window;
+  const start = Math.max(0, Math.min(window.start, cut - minSeconds));
+  return cut - start >= minSeconds ? { start, end: cut } : window;
+}
+
 /** A clip built purely from an audio-energy peak. */
 function buildAudioCandidate(
   signals: GameplaySignals,
@@ -98,11 +107,12 @@ function buildAudioCandidate(
 
   // Snap out just before the next scene cut so we don't bleed into a replay/menu.
   const cutOut = nearestCutAfter(signals.sceneCuts, peak.t, SNAP_WINDOW);
-  if (cutOut !== null && cutOut > start && cutOut >= peak.t) end = Math.min(end, cutOut);
-  const cutIn = nearestCutBefore(signals.sceneCuts, start, SNAP_WINDOW);
-  if (cutIn !== null && cutIn < peak.t) start = Math.max(start, cutIn);
+  ({ start, end } = endAtCut({ start, end }, cutOut, options.minSeconds));
+  // Open exactly on a cut that falls just inside the window.
+  const cutIn = nearestCutAfter(signals.sceneCuts, start, SNAP_WINDOW);
+  if (cutIn !== null && cutIn < peak.t && end - cutIn >= options.minSeconds) start = cutIn;
 
-  if (end - start < Math.min(3, options.minSeconds)) return null;
+  if (end - start < options.minSeconds - 0.005) return null; // video shorter than a clip
 
   const score = Math.max(1, Math.min(100, Math.round(45 + peak.strength * 9)));
   const mm = `${Math.floor(peak.t / 60)}:${String(Math.round(peak.t % 60)).padStart(2, "0")}`;
@@ -136,8 +146,8 @@ function buildHudCandidate(
   ({ start, end } = fitWindow(start, end, ev.t, signals.durationSec, options));
 
   const cutOut = nearestCutAfter(signals.sceneCuts, ev.t, 3);
-  if (cutOut !== null && cutOut > start) end = Math.min(end, cutOut);
-  if (end - start < Math.min(3, options.minSeconds)) return null;
+  ({ start, end } = endAtCut({ start, end }, cutOut, options.minSeconds));
+  if (end - start < options.minSeconds - 0.005) return null;
 
   const combo = ev.comboDamage ?? 0;
   const killPct = ev.killPercent ?? 0;

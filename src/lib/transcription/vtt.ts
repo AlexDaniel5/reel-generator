@@ -1,92 +1,195 @@
 import type { Transcript, TranscriptSegment, TranscriptWord } from "@/types";
+import { tokenize } from "./tokens";
 
-/** Parse an ASS/VTT timestamp like "00:01:02.500" or "01:02.500" to seconds. */
+/** Parse a VTT timestamp like "00:01:02.500" or "01:02.500" to seconds. */
 function ts(v: string): number {
-  const parts = v.trim().split(":");
-  let h = 0,
-    m = 0,
-    s = 0;
-  if (parts.length === 3) [h, m, s] = parts.map(Number) as [number, number, number];
-  else if (parts.length === 2) [m, s] = parts.map(Number) as [number, number];
-  else s = Number(parts[0]);
-  return (h || 0) * 3600 + (m || 0) * 60 + (s || 0);
+  return v
+    .trim()
+    .replace(",", ".")
+    .split(":")
+    .reduce((total, part) => total * 60 + (Number(part) || 0), 0);
 }
 
-const CUE_TIME = /(\d{1,2}:\d{2}:\d{2}[.,]\d{3}|\d{1,2}:\d{2}[.,]\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[.,]\d{3}|\d{1,2}:\d{2}[.,]\d{3})/;
-const INLINE_TS = /<(\d{1,2}:\d{2}:\d{2}[.,]\d{3})>/g;
+const TIME = String.raw`(?:\d{1,3}:)?\d{1,2}:\d{2}[.,]\d{3}`;
+const CUE_TIME = new RegExp(String.raw`^\s*(${TIME})\s*-->\s*(${TIME})`);
+const INLINE_TS = new RegExp(`<(${TIME})>`);
+
+/** A silence this long between cues means the screen was cleared. */
+const SCREEN_CLEAR_SEC = 1;
 
 interface RawCue {
   start: number;
   end: number;
-  payload: string;
+  /** Non-blank payload lines, markup intact. */
+  lines: string[];
 }
 
-function stripTags(s: string): string {
-  return s
-    .replace(INLINE_TS, " ")
-    .replace(/<\/?c[^>]*>/g, "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+const ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", lrm: "", rlm: "",
+};
 
-function parseCues(vtt: string): RawCue[] {
-  const blocks = vtt.replace(/\r/g, "").split(/\n\n+/);
-  const cues: RawCue[] = [];
-  for (const block of blocks) {
-    const lines = block.split("\n");
-    const timeLine = lines.find((l) => CUE_TIME.test(l));
-    if (!timeLine) continue;
-    const m = CUE_TIME.exec(timeLine)!;
-    const start = ts(m[1]!.replace(",", "."));
-    const end = ts(m[2]!.replace(",", "."));
-    const payload = lines.slice(lines.indexOf(timeLine) + 1).join("\n");
-    if (payload.trim()) cues.push({ start, end, payload });
-  }
-  return cues;
-}
-
-/** Pull word-level timings out of inline <timestamp> tags, if present. */
-function extractWords(cues: RawCue[]): TranscriptWord[] {
-  const words: TranscriptWord[] = [];
-  for (const cue of cues) {
-    if (!/<\d{1,2}:\d{2}/.test(cue.payload)) continue;
-    // Split payload into [text]<ts>[text]<ts>... — the text after a tag started
-    // at that tag; the leading text starts at the cue start.
-    const segments = cue.payload.split(INLINE_TS);
-    // segments: [leadText, ts1, text1, ts2, text2, ...]
-    let cursor = cue.start;
-    const lead = stripTags(segments[0] ?? "");
-    if (lead) words.push({ text: lead, start: cue.start, end: cue.start });
-    for (let i = 1; i < segments.length; i += 2) {
-      const t = ts((segments[i] ?? "").replace(",", "."));
-      const text = stripTags(segments[i + 1] ?? "");
-      cursor = t;
-      if (text) words.push({ text, start: t, end: t });
+/** Decode in one pass so "&amp;lt;" becomes "&lt;", not "<". */
+function decodeEntities(s: string): string {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
+    if (body[0] === "#") {
+      const code = /^#x/i.test(body) ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
     }
-    void cursor;
+    return ENTITIES[body.toLowerCase()] ?? whole;
+  });
+}
+
+function plainText(markup: string): string {
+  return decodeEntities(markup.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Read cues line by line rather than splitting on blank lines: YouTube cues
+ * legitimately contain a line holding a single space, and tools that trim
+ * trailing whitespace turn that into a blank line inside the cue.
+ */
+function parseCues(vtt: string): RawCue[] {
+  const cues: RawCue[] = [];
+  const lines = vtt.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+  let cue: RawCue | null = null;
+  let inNote = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const time = CUE_TIME.exec(line);
+    if (time) {
+      cue = { start: ts(time[1]!), end: ts(time[2]!), lines: [] };
+      cues.push(cue);
+      inNote = false;
+      continue;
+    }
+    if (!line.trim()) {
+      inNote = false;
+      continue;
+    }
+    const afterBlank = i === 0 || !lines[i - 1]!.trim();
+    if (afterBlank && /^NOTE(\s|$)/.test(line)) inNote = true;
+    if (inNote || !cue) continue; // comments, and the header before the first cue
+    // A line directly above a timing line, after a blank, is a cue identifier.
+    if (afterBlank && lines[i + 1] !== undefined && CUE_TIME.test(lines[i + 1]!)) continue;
+    cue.lines.push(line);
   }
-  // Assign each word an end = next word's start; dedupe exact repeats.
-  const deduped: TranscriptWord[] = [];
-  const seen = new Set<string>();
-  for (const w of words) {
-    const key = `${w.start.toFixed(2)}:${w.text}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(w);
+  return cues.filter((c) => c.lines.some((l) => plainText(l)));
+}
+
+/**
+ * Upper bound on how long a word is spoken for. Auto-captions only record when
+ * each word starts; stretching it to the next word's start would hide the
+ * pauses that sentence detection depends on.
+ */
+function spokenSeconds(token: string): number {
+  return Math.min(1.2, 0.1 + 0.06 * token.length);
+}
+
+/** Spread tokens evenly over a window (the best we can do without timings). */
+function spread(tokens: string[], start: number, end: number): TranscriptWord[] {
+  const per = Math.max(0.05, (end - start) / tokens.length);
+  return tokens.map((text, i) => ({
+    text,
+    start: +(start + i * per).toFixed(3),
+    end: +(start + (i + 1) * per).toFixed(3),
+  }));
+}
+
+/** Words of a line whose markup carries per-word start times. */
+function timedWords(line: string, cue: RawCue): TranscriptWord[] {
+  const parts = line.split(new RegExp(INLINE_TS, "g")); // [lead, ts1, text1, ts2, text2, …]
+  const words: TranscriptWord[] = [];
+  let at = cue.start;
+  for (let i = 0; i < parts.length; i += 2) {
+    if (i > 0) at = Math.max(at, ts(parts[i - 1]!));
+    const tokens = tokenize(plainText(parts[i]!));
+    if (tokens.length === 0) continue;
+    const next = parts[i + 1] !== undefined ? ts(parts[i + 1]!) : Infinity;
+    const natural = tokens.reduce((sum, t) => sum + spokenSeconds(t), 0);
+    words.push(...spread(tokens, at, Math.min(at + natural, Math.max(next, at + 0.05))));
   }
-  deduped.sort((a, b) => a.start - b.start);
-  for (let i = 0; i < deduped.length; i++) {
-    const next = deduped[i + 1];
-    deduped[i]!.end = next
-      ? Math.max(deduped[i]!.start + 0.05, Math.min(next.start, deduped[i]!.start + 1.2))
-      : deduped[i]!.start + 0.4;
+  return words;
+}
+
+/**
+ * How many of a cue's leading lines were already on screen in the previous cue.
+ *
+ * YouTube auto-captions scroll: each new line is shown beneath the line before
+ * it, so every line appears in two or three consecutive cues. Those repeats are
+ * identified by *position* (the previous cue's last lines are this cue's first
+ * lines), not by text alone, so a phrase the speaker really says twice is kept.
+ * A line with inline word timings is always new; repeats have them stripped.
+ */
+function carriedLines(shown: string[], lines: { text: string; timed: boolean }[]): number {
+  for (let k = Math.min(shown.length, lines.length); k > 0; k--) {
+    const tail = shown.slice(-k);
+    if (tail.every((text, i) => text === lines[i]!.text && !lines[i]!.timed)) return k;
   }
-  return deduped;
+  return 0;
+}
+
+/** Does this track scroll (auto-captions), or is each cue independent? */
+function isRolling(cues: RawCue[]): boolean {
+  if (cues.some((c) => c.lines.some((l) => INLINE_TS.test(l)))) return true;
+  // Auto-captions converted by a tool that drops inline timings still scroll.
+  // Their tell is the near-instant cue that re-shows a finished line.
+  const holds = cues.filter((c) => c.end - c.start <= 0.05).length;
+  return holds > 0 && holds >= cues.length * 0.25;
+}
+
+/** Uploaded tracks may overlap cues (two speakers). Play them one at a time so
+ *  their words don't interleave. */
+function sequential(cues: RawCue[]): RawCue[] {
+  const sorted = [...cues].sort((a, b) => a.start - b.start);
+  const out: RawCue[] = [];
+  for (const cue of sorted) {
+    const prev = out[out.length - 1];
+    if (prev && cue.start - prev.start < 0.05) {
+      const fresh = cue.lines.filter((l) => !prev.lines.includes(l));
+      prev.lines.push(...fresh);
+      prev.end = Math.max(prev.end, cue.end);
+      continue;
+    }
+    if (prev && prev.end > cue.start) prev.end = cue.start;
+    out.push({ ...cue, lines: [...cue.lines] });
+  }
+  return out;
+}
+
+function extractWords(rawCues: RawCue[]): TranscriptWord[] {
+  const rolling = isRolling(rawCues);
+  const cues = rolling ? rawCues : sequential(rawCues);
+  const words: TranscriptWord[] = [];
+  let shown: string[] = [];
+  let shownUntil = -Infinity;
+
+  for (const cue of cues) {
+    const lines = cue.lines
+      .map((markup) => ({ markup, text: plainText(markup), timed: INLINE_TS.test(markup) }))
+      .filter((l) => l.text);
+    if (cue.start - shownUntil > SCREEN_CLEAR_SEC) shown = [];
+    const fresh = lines.slice(rolling ? carriedLines(shown, lines) : 0);
+    shown = lines.map((l) => l.text);
+    shownUntil = cue.end;
+
+    if (fresh.some((l) => l.timed)) {
+      for (const l of fresh) words.push(...timedWords(l.markup, cue));
+    } else if (fresh.length > 0) {
+      const tokens = tokenize(fresh.map((l) => l.text).join(" "));
+      // A lone word that scrolls in is untimed; don't stretch it over the cue.
+      const end = rolling && tokens.length === 1 ? cue.start + spokenSeconds(tokens[0]!) : cue.end;
+      words.push(...spread(tokens, cue.start, Math.max(cue.start + 0.05, end)));
+    }
+  }
+
+  // Keep the stream ordered and non-overlapping whatever the source said.
+  words.sort((a, b) => a.start - b.start);
+  for (let i = 0; i + 1 < words.length; i++) {
+    const w = words[i]!;
+    w.end = Math.max(w.start + 0.02, Math.min(w.end, words[i + 1]!.start));
+  }
+  return words;
 }
 
 function groupWords(words: TranscriptWord[]): TranscriptSegment[] {
@@ -111,41 +214,13 @@ function groupWords(words: TranscriptWord[]): TranscriptSegment[] {
   return segments;
 }
 
-/** Fallback: build phrase segments from plain cues (no inline word timings). */
-function phraseSegments(cues: RawCue[]): TranscriptSegment[] {
-  const segments: TranscriptSegment[] = [];
-  let lastText = "";
-  for (const cue of cues) {
-    const text = stripTags(cue.payload);
-    if (!text || text === lastText) continue; // skip rolling duplicates
-    lastText = text;
-    const tokens = text.split(/\s+/);
-    const dur = Math.max(0.3, cue.end - cue.start);
-    const per = dur / tokens.length;
-    segments.push({
-      text,
-      start: cue.start,
-      end: cue.end,
-      words: tokens.map((tok, i) => ({
-        text: tok,
-        start: +(cue.start + i * per).toFixed(3),
-        end: +(cue.start + (i + 1) * per).toFixed(3),
-      })),
-    });
-  }
-  return segments;
-}
-
 /**
  * Convert a WebVTT caption file into our Transcript shape. Handles both
- * YouTube auto-captions (inline word-level timestamps, rolling duplicate lines)
- * and plain uploaded subtitle tracks.
+ * YouTube auto-captions (inline word timings, scrolling repeated lines) and
+ * uploaded subtitle tracks (independent cues without word timings).
  */
 export function parseVttToTranscript(vtt: string, durationSec: number): Transcript {
-  const cues = parseCues(vtt);
-  const words = extractWords(cues);
-  const segments = words.length > 0 ? groupWords(words) : phraseSegments(cues);
-
+  const segments = groupWords(extractWords(parseCues(vtt)));
   const end = segments.length > 0 ? segments[segments.length - 1]!.end : 0;
   return {
     text: segments.map((s) => s.text).join(" "),

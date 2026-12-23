@@ -1,4 +1,5 @@
 import type { Transcript, TranscriptSegment, TranscriptWord } from "@/types";
+import { tokenKind, tokenize } from "@/lib/transcription/tokens";
 
 /**
  * Deterministic narrative-analysis engine shared by every clip-selection
@@ -8,9 +9,9 @@ import type { Transcript, TranscriptSegment, TranscriptWord } from "@/types";
  *
  * The central idea: the moment that is *most interesting* (the "peak") and the
  * moment the viewer feels *satisfied enough to stop* (the "resolution") are
- * usually DIFFERENT timestamps. `refineBoundaries` finds the peak, then searches
- * forward for the best-scoring resolution while trimming unnecessary trailing
- * content. Everything here is pure and cheap — no model calls — so it both
+ * usually DIFFERENT timestamps. `refineBoundaries` keeps the peak inside the clip
+ * and picks the start/end pair that enters cleanly, resolves near where the
+ * provider said the idea ends, and stays within the duration limits. Everything here is pure and cheap — no model calls — so it both
  * powers the offline mock provider and tightens the LLM provider's rough spans.
  */
 
@@ -62,9 +63,19 @@ const ANAPHORA_HEAD = new Set([
 
 const SENTENCE_PAUSE = 0.65; // gap (s) that forces a sentence break absent punctuation
 const FRESH_START_PAUSE = 0.5; // gap (s) before a sentence that marks a clean entry
-const MAX_SENTENCE_WORDS = 42; // safety cap so runaway unpunctuated speech still splits
+const MAX_SENTENCE_WORDS = 42; // runaway unpunctuated speech is split past this…
+const MAX_SENTENCE_SECONDS = 14; // …or past this, whichever comes first
 const START_PAD = 0.12; // lead-in padding (s) so the first word isn't clipped
 const END_PAD = 0.18; // tail padding (s) so the final word isn't clipped
+const MAX_END_PAD = 0.5; // longer tail when silence follows, so the ending can land
+const MAX_REACTION = 2.5; // how much of a laugh or applause to keep after a line (s)
+
+// How strongly a provider's stated resolution pulls the end of the clip. Model
+// timestamps come from ~12-word transcript lines, so a small miss costs nothing.
+const RESOLUTION_SLACK = 1.5; // s
+const EARLY_END_COST = 8; // per second short of it: the payoff is being cut off
+const LATE_END_COST = 5; // per second past it: trailing content
+const START_SHIFT_COST = 1.5; // per sentence moved away from the stated start
 
 // --- sentence model ---------------------------------------------------------
 
@@ -77,6 +88,8 @@ export interface Sentence {
   gapBefore: number; // silence (s) before this sentence
   gapAfter: number; // silence (s) after this sentence
   endsTerminal: boolean; // ends with . ! ?
+  /** End of the laughter/applause that directly follows, if any. */
+  reactionEnd?: number;
 }
 
 const TERMINAL_RE = /[.!?]["')\]]?$/;
@@ -84,10 +97,9 @@ const TERMINAL_RE = /[.!?]["')\]]?$/;
 function wordsOf(segment: TranscriptSegment): TranscriptWord[] {
   if (segment.words && segment.words.length > 0) return segment.words;
   // Synthesize evenly-spaced words when a segment lacks timings.
-  const tokens = segment.text.split(/\s+/).filter(Boolean);
+  const tokens = tokenize(segment.text);
   if (tokens.length === 0) return [];
-  const dur = Math.max(0.2, segment.end - segment.start);
-  const per = dur / tokens.length;
+  const per = Math.max(0.2, segment.end - segment.start) / tokens.length;
   return tokens.map((t, i) => ({
     text: t,
     start: +(segment.start + i * per).toFixed(3),
@@ -95,70 +107,104 @@ function wordsOf(segment: TranscriptSegment): TranscriptWord[] {
   }));
 }
 
-/** Flatten a transcript into one ordered, de-duplicated word stream. */
+/** Flatten a transcript into one ordered word stream. */
 function flattenWords(transcript: Transcript): TranscriptWord[] {
-  const words: TranscriptWord[] = [];
-  for (const seg of transcript.segments) {
-    for (const w of wordsOf(seg)) {
-      if (!w.text.trim()) continue;
-      const prev = words[words.length - 1];
-      // Drop verbatim rolling-caption repeats (common in YouTube auto-captions).
-      if (prev && prev.text === w.text && Math.abs(prev.start - w.start) < 0.05) continue;
-      words.push(w);
-    }
-  }
-  return words.sort((a, b) => a.start - b.start);
+  return transcript.segments
+    .flatMap(wordsOf)
+    .filter((w) => w.text.trim())
+    .sort((a, b) => a.start - b.start);
 }
 
 /**
- * Group a transcript's words into sentences. A boundary is placed after a word
- * that ends with terminal punctuation, after a pause longer than
- * SENTENCE_PAUSE, or when a sentence grows past MAX_SENTENCE_WORDS.
+ * Split a run that has no usable sentence end (typical of auto-captions) at its
+ * most natural point: the longest pause, preferring commas and conjunctions,
+ * and never right at the edge, which would leave a fragment.
  */
-export function buildSentences(transcript: Transcript): Sentence[] {
-  const words = flattenWords(transcript);
-  if (words.length === 0) return [];
+function splitRun(words: TranscriptWord[]): TranscriptWord[][] {
+  const seconds = words[words.length - 1]!.end - words[0]!.start;
+  if (words.length < 4) return [words];
+  if (words.length <= MAX_SENTENCE_WORDS && seconds <= MAX_SENTENCE_SECONDS) return [words];
 
-  const groups: TranscriptWord[][] = [];
-  let cur: TranscriptWord[] = [];
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i]!;
-    cur.push(w);
-    const next = words[i + 1];
-    const gap = next ? next.start - w.end : Infinity;
-    const terminal = TERMINAL_RE.test(w.text);
-    if (terminal || gap > SENTENCE_PAUSE || cur.length >= MAX_SENTENCE_WORDS) {
-      groups.push(cur);
-      cur = [];
+  const margin = Math.max(1, Math.floor(words.length * 0.2));
+  let at = Math.floor(words.length / 2);
+  let best = -Infinity;
+  for (let i = margin; i <= words.length - margin; i++) {
+    const prev = words[i - 1]!;
+    const next = words[i]!;
+    const score =
+      next.start - prev.end +
+      (/[,;:\u2014-]$/.test(prev.text) ? 0.3 : 0) +
+      (/^(and|but|so|because|then|now|when|which)$/i.test(next.text) ? 0.15 : 0) -
+      (DANGLING_TAIL.has(firstWord(prev.text)) ? 0.3 : 0) -
+      Math.abs(i - words.length / 2) / words.length / 10; // tie-break to the middle
+    if (score > best) {
+      best = score;
+      at = i;
     }
   }
-  if (cur.length > 0) groups.push(cur);
+  return [...splitRun(words.slice(0, at)), ...splitRun(words.slice(at))];
+}
 
-  const sentences: Sentence[] = groups.map((g, index) => ({
-    index,
-    text: g.map((w) => w.text).join(" ").replace(/\s+/g, " ").trim(),
-    start: g[0]!.start,
-    end: g[g.length - 1]!.end,
-    words: g,
-    gapBefore: 0,
-    gapAfter: 0,
-    endsTerminal: TERMINAL_RE.test(g[g.length - 1]!.text),
-  }));
-
-  for (let i = 0; i < sentences.length; i++) {
-    const prev = sentences[i - 1];
-    const next = sentences[i + 1];
-    sentences[i]!.gapBefore = prev ? Math.max(0, sentences[i]!.start - prev.end) : Infinity;
-    sentences[i]!.gapAfter = next ? Math.max(0, next.start - sentences[i]!.end) : Infinity;
+/**
+ * Group a transcript's words into sentences: at terminal punctuation, at a
+ * pause longer than SENTENCE_PAUSE, or where the speaker changes. Runs with
+ * none of those are split at their best internal pause.
+ */
+export function buildSentences(transcript: Transcript): Sentence[] {
+  const groups: TranscriptWord[][] = [];
+  const reactions: { start: number; end: number }[] = [];
+  let cur: TranscriptWord[] = [];
+  const flush = () => {
+    if (cur.length > 0) groups.push(...splitRun(cur));
+    cur = [];
+  };
+  for (const w of flattenWords(transcript)) {
+    const kind = tokenKind(w.text);
+    if (kind !== "speech") {
+      if (kind === "reaction") reactions.push({ start: w.start, end: w.end });
+      flush(); // speaker change, laughter, music: the thought is over
+      continue;
+    }
+    const prev = cur[cur.length - 1];
+    if (prev && w.start - prev.end > SENTENCE_PAUSE) flush();
+    cur.push(w);
+    if (TERMINAL_RE.test(w.text)) flush();
   }
-  return sentences;
+  flush();
+
+  return groups.map((g, index) => {
+    const start = g[0]!.start;
+    const end = g[g.length - 1]!.end;
+    const prev = groups[index - 1];
+    const next = groups[index + 1];
+    const nextStart = next ? next[0]!.start : Infinity;
+    return {
+      index,
+      text: g.map((w) => w.text).join(" ").replace(/\s+/g, " ").trim(),
+      start,
+      end,
+      words: g,
+      gapBefore: prev ? Math.max(0, start - prev[prev.length - 1]!.end) : Infinity,
+      gapAfter: Math.max(0, nextStart - end),
+      endsTerminal: TERMINAL_RE.test(g[g.length - 1]!.text),
+      reactionEnd: reactions.find((r) => r.start >= end - 0.1 && r.start < Math.min(end + 1, nextStart))
+        ?.end,
+    };
+  });
 }
 
 // --- scoring helpers --------------------------------------------------------
 
-function includesAny(haystack: string, needles: string[]): boolean {
-  return needles.some((n) => haystack.includes(n));
+/** Match any of the phrases as whole words, so "know" is not "now". */
+function phraseMatcher(phrases: string[], where: "anywhere" | "start" = "anywhere"): RegExp {
+  const body = phrases.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return new RegExp(`${where === "start" ? "^\\W*" : "\\b"}(?:${body})\\b`, "i");
 }
+
+const HOOK_RE = phraseMatcher(HOOK_WORDS);
+const HOOK_RES = HOOK_WORDS.map((w) => phraseMatcher([w]));
+const CONCLUSION_RE = phraseMatcher(CONCLUSION_CUES);
+const TOPIC_SHIFT_RE = phraseMatcher(TOPIC_SHIFT_CUES, "start");
 
 function firstWord(text: string): string {
   return (text.trim().split(/\s+/)[0] ?? "").toLowerCase().replace(/[^a-z']/g, "");
@@ -178,7 +224,7 @@ function lastWord(text: string): string {
 export function endingScore(sentences: Sentence[], idx: number): number {
   const s = sentences[idx];
   if (!s) return -Infinity;
-  const lower = s.text.toLowerCase();
+  const concludes = CONCLUSION_RE.test(s.text);
   let score = 0;
 
   // sentence_completion
@@ -186,17 +232,20 @@ export function endingScore(sentences: Sentence[], idx: number): number {
   else score += Math.min(14, Math.max(0, s.gapAfter) * 16);
 
   // conclusion_strength / thought_completion
-  if (includesAny(lower, CONCLUSION_CUES)) score += 22;
+  if (concludes) score += 22;
 
   // pause / natural_break
   score += Math.min(16, Math.max(0, s.gapAfter) * 18);
 
   // topic_transition — next sentence starts a new subject
   const next = sentences[idx + 1];
-  if (next && includesAny(next.text.toLowerCase(), TOPIC_SHIFT_CUES)) score += 10;
+  if (next && TOPIC_SHIFT_RE.test(next.text)) score += 10;
 
   // emotional_resolution (approximated): a concluded thought that lands cleanly
-  if (s.endsTerminal && includesAny(lower, CONCLUSION_CUES)) score += 8;
+  if (s.endsTerminal && concludes) score += 8;
+
+  // the audience reacted: that is the payoff
+  if (s.reactionEnd !== undefined) score += 14;
 
   // a trailing question is usually a hook, not a resolution
   if (/\?["')\]]?$/.test(s.text)) score -= 8;
@@ -220,7 +269,7 @@ export function startScore(sentences: Sentence[], idx: number): number {
 
   if (s.gapBefore > FRESH_START_PAUSE) score += 12; // clean entry after a pause
   if (HOOK_WORDS.includes(firstWord(s.text))) score += 14;
-  if (includesAny(s.text.toLowerCase().slice(0, 40), HOOK_WORDS)) score += 6;
+  if (HOOK_RE.test(s.words.slice(0, 7).map((w) => w.text).join(" "))) score += 6;
 
   if (ANAPHORA_HEAD.has(firstWord(s.text))) score -= 22; // references missing context
 
@@ -234,9 +283,8 @@ export function startScore(sentences: Sentence[], idx: number): number {
 export function interestScore(sentences: Sentence[], idx: number): number {
   const s = sentences[idx];
   if (!s) return 0;
-  const lower = s.text.toLowerCase();
   let score = 0;
-  for (const w of HOOK_WORDS) if (lower.includes(w)) score += 5;
+  for (const re of HOOK_RES) if (re.test(s.text)) score += 5;
   if (/\?/.test(s.text)) score += 7; // poses a question
   if (/\d/.test(s.text)) score += 6; // concrete number / statistic
   if (/!/.test(s.text)) score += 4; // emphatic delivery
@@ -250,8 +298,9 @@ export interface RefineInput {
   sentences: Sentence[];
   /** Rough start of the idea (seconds). */
   roughStart: number;
-  /** Rough end / resolution (seconds). */
-  roughEnd: number;
+  /** Where the provider judged that the idea resolves (seconds). Omit when there
+   *  was no such judgment; the best-scoring ending is then used. */
+  resolutionEnd?: number;
   /** The interesting moment the clip is built around (seconds). */
   peakStart: number;
   peakEnd: number;
@@ -291,76 +340,92 @@ function durationComfort(len: number, min: number, max: number): number {
   return 12 - (len - idealHigh) * 0.9; // past the band: discourage trailing content
 }
 
+/** Where a clip opening on this sentence starts: just before its first word, but
+ *  never inside the previous one. */
+function cutIn(sentences: Sentence[], idx: number): number {
+  const s = sentences[idx]!;
+  return Math.max(0, s.start - Math.min(START_PAD, s.gapBefore));
+}
+
+/** Where a clip ending on this sentence stops: after its last word and any
+ *  reaction to it, but never inside the next one. */
+function cutOut(sentences: Sentence[], idx: number, durationSec: number): number {
+  const s = sentences[idx]!;
+  const next = sentences[idx + 1]?.start ?? Infinity;
+  const tail = Math.min(MAX_END_PAD, Math.max(END_PAD, s.gapAfter / 2));
+  const reaction = Math.min(s.reactionEnd ?? 0, s.end + MAX_REACTION);
+  const end = Math.min(Math.max(s.end + tail, reaction), next);
+  return durationSec > 0 ? Math.min(durationSec, end) : end;
+}
+
+function resolutionCost(end: number, resolutionEnd: number | undefined): number {
+  if (resolutionEnd === undefined) return 0;
+  const miss = end - resolutionEnd;
+  const beyond = Math.max(0, Math.abs(miss) - RESOLUTION_SLACK);
+  return beyond * (miss < 0 ? EARLY_END_COST : LATE_END_COST);
+}
+
 /**
- * The core of the system. Given rough spans from a provider plus a peak, snap
- * to real sentence boundaries and choose the start/end that reads as an
- * intentionally edited clip: a clean entry before the peak, and the
- * best-scoring resolution after it within the duration budget.
+ * The core of the system. Given a provider's rough timestamps, choose the
+ * start/end pair that reads as an intentionally edited clip: a clean entry at or
+ * before the peak, and the best ending at or after it.
+ *
+ * Start and end are chosen together because the limits apply to the pair. When
+ * an idea is longer than the maximum, moving the start up to the peak can keep
+ * the resolution, which picking the start first would rule out.
+ *
+ * The result is always between minSeconds and maxSeconds long. Returns null only
+ * when that is impossible because the video itself is shorter than minSeconds.
  */
 export function refineBoundaries(input: RefineInput): RefinedClip | null {
-  const { sentences, minSeconds, maxSeconds, durationSec } = input;
+  const { sentences, minSeconds, maxSeconds, durationSec, resolutionEnd } = input;
   if (sentences.length === 0) return null;
+  const videoEnd = durationSec > 0 ? durationSec : sentences[sentences.length - 1]!.end;
+  if (videoEnd < minSeconds) return null;
 
   const roughStartIdx = containingIndex(sentences, input.roughStart);
   const peakStartIdx = containingIndex(sentences, input.peakStart);
-  const peakEndIdx = Math.max(peakStartIdx, containingIndex(sentences, input.peakEnd));
-
-  // --- choose the start: cleanest sentence at/just-before the rough start,
-  //     never after the peak begins. ---
-  const startLo = Math.max(0, Math.min(roughStartIdx, peakStartIdx) - 2);
-  const startHi = Math.min(peakStartIdx, sentences.length - 1);
-  let startIdx = Math.min(roughStartIdx, startHi);
-  let bestStart = -Infinity;
-  for (let i = startLo; i <= startHi; i++) {
-    // Keep the resulting clip within budget relative to the peak.
-    if (sentences[peakEndIdx]!.end - sentences[i]!.start > maxSeconds) continue;
-    const sc = startScore(sentences, i) - Math.abs(i - roughStartIdx) * 1.5;
-    if (sc > bestStart) {
-      bestStart = sc;
-      startIdx = i;
-    }
+  // A "peak" longer than a whole clip can't be kept in one piece; keep its start.
+  let peakEndIdx = Math.max(peakStartIdx, containingIndex(sentences, input.peakEnd));
+  while (
+    peakEndIdx > peakStartIdx &&
+    cutOut(sentences, peakEndIdx, durationSec) - cutIn(sentences, peakStartIdx) > maxSeconds
+  ) {
+    peakEndIdx--;
   }
 
-  // --- choose the end: search forward from the peak for the best resolution. ---
-  const firstEnd = Math.max(peakEndIdx, startIdx);
-  let endIdx = firstEnd;
-  let bestEnd = -Infinity;
-  let fallbackIdx = firstEnd; // best within-budget candidate ignoring the min floor
-  let fallbackLen = 0;
-  for (let i = firstEnd; i < sentences.length; i++) {
-    const len = sentences[i]!.end - sentences[startIdx]!.start;
-    if (len > maxSeconds) {
-      if (i === firstEnd) {
-        // The peak alone already exceeds max; take it and let the caller clamp.
-        endIdx = i;
+  let best: { startIdx: number; endIdx: number; value: number } | null = null;
+  // Starting points near the stated one first; reach further back only when
+  // nothing there is long enough (a peak in the last seconds of the video).
+  const nearLo = Math.max(0, Math.min(roughStartIdx, peakStartIdx) - 2);
+  for (const lo of nearLo > 0 ? [nearLo, 0] : [0]) {
+    for (let i = peakStartIdx; i >= lo; i--) {
+      const start = cutIn(sentences, i);
+      if (cutOut(sentences, peakEndIdx, durationSec) - start > maxSeconds) break;
+      const startValue =
+        startScore(sentences, i) - Math.abs(i - roughStartIdx) * START_SHIFT_COST;
+      for (let j = peakEndIdx; j < sentences.length; j++) {
+        const len = cutOut(sentences, j, durationSec) - start;
+        if (len > maxSeconds) break;
+        if (len < minSeconds) continue;
+        const value =
+          startValue +
+          endingScore(sentences, j) +
+          durationComfort(len, minSeconds, maxSeconds) -
+          resolutionCost(sentences[j]!.end, resolutionEnd);
+        if (!best || value > best.value) best = { startIdx: i, endIdx: j, value };
       }
-      break;
     }
-    fallbackIdx = i;
-    fallbackLen = len;
-    if (len < minSeconds) continue; // too short to be a real clip yet
-    const val = endingScore(sentences, i) + durationComfort(len, minSeconds, maxSeconds);
-    if (val > bestEnd) {
-      bestEnd = val;
-      endIdx = i;
-    }
-  }
-  // If nothing reached the minimum length, take the longest in-budget candidate.
-  if (bestEnd === -Infinity) {
-    endIdx = fallbackIdx;
-    void fallbackLen;
+    if (best) break;
   }
 
-  const startSent = sentences[startIdx]!;
-  const endSent = sentences[endIdx]!;
-  const start = Math.max(0, startSent.start - START_PAD);
-  const rawEnd = endSent.end + END_PAD;
-  const end = Math.min(durationSec > 0 ? durationSec : rawEnd, rawEnd);
-  if (end - start < 1) return null;
+  if (!best) return windowAroundPeak(input, videoEnd, peakStartIdx);
 
+  const { startIdx, endIdx } = best;
   return {
-    start: +start.toFixed(2),
-    end: +end.toFixed(2),
+    ...roundWithin(
+      cutIn(sentences, startIdx), cutOut(sentences, endIdx, durationSec), minSeconds, maxSeconds,
+    ),
     startIdx,
     endIdx,
     peakIdx: peakStartIdx,
@@ -369,14 +434,61 @@ export function refineBoundaries(input: RefineInput): RefinedClip | null {
   };
 }
 
-/** Concatenated text of a sentence range (inclusive). */
-export function sliceText(sentences: Sentence[], startIdx: number, endIdx: number): string {
+/** Round to centiseconds without letting rounding push the length past a limit. */
+function roundWithin(start: number, end: number, min: number, max: number) {
+  const s = Math.round(start * 100);
+  const e = Math.min(Math.max(Math.round(end * 100), s + Math.ceil(min * 100)), s + Math.floor(max * 100));
+  return { start: s / 100, end: e / 100 };
+}
+
+/**
+ * Last resort, when no run of whole sentences around the peak fits the limits:
+ * the peak alone is longer than the maximum, or the speech is too sparse to
+ * fill the minimum. Cut between words rather than through one, and let the clip
+ * run into silence if it has to.
+ */
+function windowAroundPeak(
+  input: RefineInput,
+  videoEnd: number,
+  peakIdx: number,
+): RefinedClip {
+  const { sentences, minSeconds, maxSeconds } = input;
+  const words = sentences.flatMap((s) => s.words);
+  const wordStart = (t: number) =>
+    [...words].reverse().find((w) => w.start <= t + 0.001)?.start ?? 0;
+
+  // Open on the peak's sentence if that leaves room for the peak itself.
+  const sentenceStart = sentences[peakIdx]!.start;
+  let start =
+    input.peakStart - sentenceStart <= maxSeconds / 2 ? sentenceStart : wordStart(input.peakStart);
+  start = Math.max(0, Math.min(start - START_PAD, videoEnd - minSeconds));
+
+  const limit = Math.min(videoEnd, start + maxSeconds);
+  const wanted = Math.min(limit, Math.max(start + minSeconds, input.resolutionEnd ?? limit));
+  const lastWord = words
+    .filter((w) => w.end <= wanted && w.end >= start + minSeconds)
+    .at(-1);
+  const end = lastWord ? Math.min(limit, lastWord.end + 0.05) : Math.min(limit, start + minSeconds);
+
+  const startIdx = containingIndex(sentences, start + START_PAD);
+  const endIdx = Math.max(startIdx, containingIndex(sentences, end - 0.01));
+  return {
+    ...roundWithin(start, end, minSeconds, maxSeconds),
+    startIdx,
+    endIdx,
+    peakIdx,
+    endingQuality: 0,
+    startQuality: 0,
+  };
+}
+
+/** Text spoken between two times, for clips that don't cover whole sentences. */
+export function textBetween(sentences: Sentence[], start: number, end: number): string {
   return sentences
-    .slice(startIdx, endIdx + 1)
-    .map((s) => s.text)
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim();
+    .flatMap((s) => s.words)
+    .filter((w) => w.start >= start - 0.01 && w.start < end)
+    .map((w) => w.text)
+    .join(" ");
 }
 
 // --- de-duplication ---------------------------------------------------------
@@ -422,7 +534,8 @@ export function dedupeClips<T extends DedupeItem>(
   const chosen: T[] = [];
   for (const c of sorted) {
     if (chosen.length >= maxCount) break;
-    const overlaps = chosen.some((x) => c.start < x.end && c.end > x.start);
+    // Clips that merely share the pause between two sentences don't overlap.
+    const overlaps = chosen.some((x) => Math.min(c.end, x.end) - Math.max(c.start, x.start) > 0.6);
     if (overlaps) continue;
     const repeats = chosen.some((x) => textSimilarity(c.text, x.text) >= simThreshold);
     if (repeats) continue;

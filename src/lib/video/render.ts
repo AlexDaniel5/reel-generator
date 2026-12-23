@@ -7,8 +7,9 @@ import { logger } from "@/lib/logger";
 import type { CaptionStyle, Transcript, VideoMetadata } from "@/types";
 import { config } from "@/lib/config";
 import { runFfmpeg } from "./ffmpeg";
-import { getFramingStrategy, computeFitLayout } from "./framing";
-import { buildCaptionCues, renderAss } from "./captions";
+import { FONTS_DIR } from "./fonts";
+import { computeFitLayout, fitTextRegions, getFramingStrategy } from "./framing";
+import { buildCaptionCues, captionFits, renderAss } from "./captions";
 
 export interface RenderClipParams {
   sourcePath: string; // absolute local path to the source video
@@ -48,13 +49,18 @@ export async function renderClip(params: RenderClipParams): Promise<void> {
   const duration = clampedEnd - start;
   if (duration <= 0) throw errors.invalidTimestamps();
 
-  const cues = transcript ? buildCaptionCues(transcript, start, clampedEnd) : [];
+  const cues = transcript
+    ? buildCaptionCues(transcript, start, clampedEnd, {
+        fits: captionFits(captionStyle, config.render.framing),
+      })
+    : [];
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "reel-"));
   const assPath = path.join(tmpDir, randomFilename("ass"));
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
 
   // --- framing: "fit" (letterbox on a solid background) or "crop" (zoom) ---
+  const burnText = `subtitles=filename='${escapeFilterPath(assPath)}':fontsdir='${escapeFilterPath(FONTS_DIR)}'`;
   let videoFilters: string[];
   if (config.render.framing === "crop") {
     const crop = getFramingStrategy().getCrop(metadata, { start, end: clampedEnd });
@@ -64,21 +70,16 @@ export async function renderClip(params: RenderClipParams): Promise<void> {
       `crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}`,
       `scale=${crop.targetWidth}:${crop.targetHeight}:flags=lanczos`,
       "setsar=1",
-      `subtitles=filename='${escapeFilterPath(assPath)}'`,
+      burnText,
       "format=yuv420p",
     ];
   } else {
     const fit = computeFitLayout(metadata);
-    const videoBottom = fit.y + fit.videoHeight;
-    // Vertical centres of the top/bottom bands for the title and captions.
-    const titleY = Math.max(70, Math.round(fit.y / 2));
-    const captionY = Math.round((videoBottom + fit.targetHeight) / 2);
     const ass = renderAss(cues, {
       style: captionStyle,
       title,
       clipDurationSec: duration,
-      layout: "fit",
-      fit: { titleY, captionY },
+      regions: fitTextRegions(fit),
     });
     await fs.writeFile(assPath, ass, "utf8");
     videoFilters = [
@@ -86,7 +87,7 @@ export async function renderClip(params: RenderClipParams): Promise<void> {
       // Place the scaled video on a solid canvas, centered.
       `pad=${fit.targetWidth}:${fit.targetHeight}:${fit.x}:${fit.y}:color=${config.render.bandColor}`,
       "setsar=1",
-      `subtitles=filename='${escapeFilterPath(assPath)}'`,
+      burnText,
       "format=yuv420p",
     ];
   }

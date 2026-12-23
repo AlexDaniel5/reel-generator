@@ -5,9 +5,10 @@ import {
   dedupeClips,
   interestScore,
   refineBoundaries,
-  sliceText,
+  textBetween,
   type Sentence,
 } from "./narrative";
+import { titleFrom } from "./title";
 
 interface ScoredCandidate {
   start: number;
@@ -75,7 +76,6 @@ export class MockClipSelectionProvider implements ClipSelectionProvider {
     const refined = refineBoundaries({
       sentences,
       roughStart: peak.start,
-      roughEnd: peak.end,
       peakStart: peak.start,
       peakEnd: peak.end,
       minSeconds: options.minSeconds,
@@ -84,7 +84,7 @@ export class MockClipSelectionProvider implements ClipSelectionProvider {
     });
     if (!refined) return null;
 
-    const text = sliceText(sentences, refined.startIdx, refined.endIdx);
+    const text = textBetween(sentences, refined.start, refined.end);
     const len = refined.end - refined.start;
 
     // Composite: interest of the peak + how well the clip starts and resolves.
@@ -100,17 +100,12 @@ export class MockClipSelectionProvider implements ClipSelectionProvider {
       end: refined.end,
       score,
       text,
-      title: this.toTitle(hookSentence),
+      // A one- or two-word opener ("Does…") says nothing; read on from there.
+      title: titleFrom(hookSentence.split(/\s+/).length < 4 ? text : hookSentence),
       hook: hookSentence,
       reason: this.reason(refined.endingQuality, refined.endIdx > peakIdx, len),
       preview: text.length > 220 ? text.slice(0, 217) + "…" : text,
     };
-  }
-
-  private toTitle(sentence: string): string {
-    const clean = sentence.replace(/[.!?]+$/, "");
-    const words = clean.split(/\s+/).slice(0, 9).join(" ");
-    return words.length > 0 ? words : "Highlight";
   }
 
   private reason(endingQuality: number, resolvesAfterPeak: boolean, len: number): string {

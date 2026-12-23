@@ -41,7 +41,9 @@ export function run(
             code: (error as NodeJS.ErrnoException).code,
             stderr: String(stderr).slice(-2000),
           });
-          reject(error);
+          // execFile's error only carries the command line; attach the output so
+          // callers can classify failures by what the program actually said.
+          reject(Object.assign(error, { stderr: String(stderr) }));
           return;
         }
         resolve({ stdout: String(stdout), stderr: String(stderr) });

@@ -1,5 +1,7 @@
-import { promises as fs } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import { errors } from "@/lib/errors";
 import { resolveWithin } from "@/utils/fs";
 import type { StorageProvider } from "./types";
@@ -23,9 +25,40 @@ export class LocalStorageProvider implements StorageProvider {
   }
 
   async save(bytes: Uint8Array, key: string): Promise<void> {
+    await this.replace(key, (tmp) => fs.writeFile(tmp, bytes));
+  }
+
+  async saveFile(localPath: string, key: string): Promise<void> {
+    await this.replace(key, async (tmp) => {
+      // A hard link is instant, but only works within one filesystem.
+      await fs.link(localPath, tmp).catch(() => fs.copyFile(localPath, tmp));
+    });
+  }
+
+  /**
+   * Write beside the target, then rename over it. Readers see the old file or
+   * the new one, never half of one, e.g. while a clip plays as it re-renders.
+   */
+  private async replace(key: string, write: (tmp: string) => Promise<void>): Promise<void> {
     const target = this.resolve(key);
     await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, bytes);
+    const tmp = `${target}.${randomUUID()}.tmp`;
+    try {
+      await write(tmp);
+      await fs.rename(tmp, target);
+    } catch (e) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw e;
+    }
+  }
+
+  async size(key: string): Promise<number | null> {
+    const stat = await fs.stat(this.resolve(key)).catch(() => null);
+    return stat?.isFile() ? stat.size : null;
+  }
+
+  stream(key: string, { start, end }: { start: number; end: number }): Readable {
+    return createReadStream(this.resolve(key), { start, end });
   }
 
   async get(key: string): Promise<Buffer> {

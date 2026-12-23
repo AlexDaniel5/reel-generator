@@ -26,6 +26,13 @@ test.describe("media route", () => {
       expect(isMp4(full)).toBe(true);
     });
 
+    test("HEAD reports the size without sending the file", async ({ request }) => {
+      const res = await request.head(mediaUrl);
+      expect(res.status()).toBe(200);
+      expect(res.headers()["content-length"]).toBe(String(full.length));
+      expect(await res.body()).toHaveLength(0);
+    });
+
     test("bounded range returns exactly those bytes", async ({ request }) => {
       const res = await request.get(mediaUrl, { headers: { Range: "bytes=0-99" } });
       expect(res.status()).toBe(206);
@@ -41,6 +48,26 @@ test.describe("media route", () => {
       expect(res.status()).toBe(206);
       expect(res.headers()["content-range"]).toBe(`bytes 100-${full.length - 1}/${full.length}`);
       expect((await res.body()).equals(full.subarray(100))).toBe(true);
+    });
+
+    test("suffix range returns the last bytes of the file", async ({ request }) => {
+      const res = await request.get(mediaUrl, { headers: { Range: "bytes=-100" } });
+      expect(res.status()).toBe(206);
+      expect(res.headers()["content-range"]).toBe(
+        `bytes ${full.length - 100}-${full.length - 1}/${full.length}`,
+      );
+      expect((await res.body()).equals(full.subarray(-100))).toBe(true);
+    });
+
+    test("range running past the end is trimmed to the file", async ({ request }) => {
+      const from = full.length - 50;
+      const res = await request.get(mediaUrl, { headers: { Range: `bytes=${from}-${full.length + 999}` } });
+      expect(res.status()).toBe(206);
+      expect(res.headers()).toMatchObject({
+        "content-range": `bytes ${from}-${full.length - 1}/${full.length}`,
+        "content-length": "50",
+      });
+      expect((await res.body()).equals(full.subarray(from))).toBe(true);
     });
 
     test("range past the end is 416", async ({ request }) => {

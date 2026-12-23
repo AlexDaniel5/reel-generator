@@ -4,6 +4,11 @@ import { MockVideoSourceProvider } from "./mock-provider";
 import { YtdlpVideoSourceProvider } from "./ytdlp-provider";
 import type { VideoSourceProvider } from "./types";
 
+/** Where downloads are staged: a roomy disk, not the (possibly tiny) OS temp dir. */
+export function downloadDir(): string {
+  return config.videoSource.workDir || path.join(config.storage.path, ".work");
+}
+
 /** Resolve the configured video-source provider. */
 export function getVideoSourceProvider(): VideoSourceProvider {
   switch (config.videoSource.provider) {
@@ -17,8 +22,7 @@ export function getVideoSourceProvider(): VideoSourceProvider {
         },
         {
           maxHeight: config.videoSource.maxHeight,
-          // Download onto a roomy disk, not the (possibly tiny) OS temp dir.
-          workDir: config.videoSource.workDir || path.join(config.storage.path, ".work"),
+          workDir: downloadDir(),
         },
       );
     case "mock":

@@ -10,6 +10,8 @@ import type { TranscriptionProvider } from "./types";
  */
 export class MockTranscriptionProvider implements TranscriptionProvider {
   readonly name = "mock";
+  /** The text is invented, so it must never be attached to a real video. */
+  readonly canTranscribeSpeech = false;
 
   // A pool of self-contained, "short-form-worthy" lines: hooks, advice,
   // surprising facts, and mini-stories. Clip detection scores these.

@@ -47,8 +47,20 @@ export function GeneratedClipCard({
   const [localError, setLocalError] = useState<string | null>(null);
 
   const path = `projects/${projectId}/clips/${clip.id}.mp4`;
-  const src = `${mediaUrl(path)}?v=${clip.status}`;
+  const src = `${mediaUrl(path)}?v=${encodeURIComponent(clip.updatedAt)}`;
   const ready = clip.status === "completed" && clip.hasVideo;
+
+  /** Open the editor on the clip as it is now, not as it was when first shown. */
+  function toggleEditor() {
+    if (!editing) {
+      setTitle(clip.title);
+      setStart(clip.start);
+      setEnd(clip.end);
+      if (isCaptionStyle(clip.captionStyle)) setStyle(clip.captionStyle);
+      setLocalError(null);
+    }
+    setEditing((v) => !v);
+  }
 
   async function save() {
     setLocalError(null);
@@ -90,7 +102,7 @@ export function GeneratedClipCard({
               ) : (
                 <p className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider text-primary-foreground/60">
                   <span className="rec-dot inline-block h-1.5 w-1.5 rounded-full bg-primary" />
-                  rendering
+                  {STATUS_LABEL[clip.status] ?? "rendering"}
                 </p>
               )}
             </div>
@@ -154,7 +166,7 @@ export function GeneratedClipCard({
           )}
           {(ready || clip.status === "failed") && (
             <button
-              onClick={() => setEditing((v) => !v)}
+              onClick={toggleEditor}
               className="text-[13px] text-muted-foreground underline decoration-transparent underline-offset-4 hover:text-foreground hover:decoration-foreground/40"
             >
               {editing ? "Close" : "Edit"}

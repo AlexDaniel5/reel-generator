@@ -101,7 +101,6 @@ describe("refineBoundaries: peak -> resolution", () => {
     const refined = refineBoundaries({
       sentences: s,
       roughStart: peak.start,
-      roughEnd: peak.end,
       peakStart: peak.start,
       peakEnd: peak.end,
       minSeconds: 5,
@@ -128,7 +127,6 @@ describe("refineBoundaries: peak -> resolution", () => {
     const refined = refineBoundaries({
       sentences: s,
       roughStart: s[0]!.start,
-      roughEnd: s[0]!.end,
       peakStart: s[0]!.start,
       peakEnd: s[0]!.end,
       minSeconds: 4,
