@@ -1,5 +1,5 @@
 {
-  "name": "youtube-reel-generator",
+  "name": "reel-generator",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -18,6 +18,8 @@
     "db:push": "prisma db push",
     "db:studio": "prisma studio",
     "setup:ytdlp": "mkdir -p bin && curl -sL -o bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux && chmod +x bin/yt-dlp && ./bin/yt-dlp --version",
+    "setup:vision": "node scripts/setup-vision.mjs",
+    "vision": "OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS=$PWD/bin/ollama/models OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_NUM_PARALLEL=1 ./bin/ollama/bin/ollama serve",
     "postinstall": "prisma generate",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "live": "tsx scripts/live-supervisor.ts",

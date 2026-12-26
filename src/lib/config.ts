@@ -52,6 +52,13 @@ export function clipLimits(): { minSeconds: number; maxSeconds: number } {
   return { minSeconds, maxSeconds };
 }
 
+export type VisionProviderName = "ollama" | "anthropic";
+const VISION_MODELS: Record<VisionProviderName, string> = {
+  ollama: "qwen3.6:27b",
+  anthropic: "claude-opus-5-6",
+};
+const visionProvider = oneOf<VisionProviderName>("VISION_PROVIDER", ["ollama", "anthropic"], "ollama");
+
 export const config = {
   videoSource: {
     provider: oneOf<VideoSourceProviderName>("VIDEO_SOURCE_PROVIDER", ["mock", "ytdlp"], "mock"),
@@ -99,8 +106,25 @@ export const config = {
     ...clipLimits(),
     maxSuggestions: num("MAX_CLIP_SUGGESTIONS", 8),
     // Default analysis category for new projects (overridable per project in the
-    // create request). "talking" = transcript engine; "smash_ultimate" = gameplay.
+    // create request). "talking" = transcript engine; "smash_ultimate"
+    // and "gta6" = gameplay.
     category: str("CLIP_CATEGORY", "talking"),
+  },
+  // The model that watches gameplay (GTA 6). "ollama" runs on this machine;
+  // "anthropic" is Claude and uses AI_API_KEY. There is no fallback without one:
+  // loudness can't tell whether anything worth watching happened.
+  vision: {
+    provider: visionProvider,
+    model: str("VISION_MODEL", VISION_MODELS[visionProvider]),
+    baseUrl: str("VISION_BASE_URL", "http://127.0.0.1:11434").replace(/\/$/, ""),
+  },
+  highlights: {
+    // A moment scoring below this is rejected, not shown as a weaker clip.
+    minScore: num("HIGHLIGHT_MIN_SCORE", 65),
+    minSeconds: num("HIGHLIGHT_MIN_SECONDS", 8),
+    maxSeconds: num("HIGHLIGHT_MAX_SECONDS", 45),
+    // Ceiling on how many moments get the slow, close look.
+    maxCandidates: num("HIGHLIGHT_MAX_CANDIDATES", 24),
   },
   gameplay: {
     // The coarse HUD pass decodes keyframes only (fast on long videos); the

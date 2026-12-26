@@ -6,7 +6,7 @@ import { clipSummary, phaseOf } from "./project-state";
 import { useProject } from "./useProject";
 import { UrlForm } from "./UrlForm";
 import { JobProgress } from "./JobProgress";
-import { SuggestionRow } from "./SuggestionCard";
+import { RejectedMoments, SuggestionRow } from "./SuggestionCard";
 import { GeneratedClipCard } from "./GeneratedClipCard";
 import { CaptionStylePicker } from "./CaptionStylePicker";
 import { Button } from "./ui/button";
@@ -125,6 +125,7 @@ export function ReelsApp() {
   }
 
   const durationSec = project?.sourceVideo?.durationSec ?? 0;
+  const recommended = project?.suggestions.filter((s) => !s.rejected) ?? [];
 
   return (
     <main className="mx-auto max-w-[60rem] px-5 pb-24 pt-12 sm:px-8 sm:pt-16">
@@ -243,21 +244,22 @@ export function ReelsApp() {
             index="02"
             title="Suggested clips"
             meta={
-              project.suggestions.length > 0
-                ? `${project.suggestions.length} found`
+              recommended.length > 0
+                ? `${recommended.length} found`
                 : undefined
             }
           />
 
-          {project.suggestions.length === 0 ? (
+          {recommended.length === 0 ? (
             <p className="max-w-prose text-sm text-muted-foreground">
-              Nothing in this video reads as a strong, self-contained short. Try a more
-              conversational or advice-driven video.
+              {project.category === "talking"
+                ? "Nothing in this video reads as a strong, self-contained short. Try a more conversational or advice-driven video."
+                : "Nothing in this video is worth posting."}
             </p>
           ) : (
             <>
               <ol className="border-t border-border">
-                {project.suggestions.map((s, i) => (
+                {recommended.map((s, i) => (
                   <SuggestionRow
                     key={s.id}
                     suggestion={s}
@@ -287,6 +289,7 @@ export function ReelsApp() {
               </div>
             </>
           )}
+          <RejectedMoments moments={project.suggestions.filter((s) => s.rejected)} />
         </section>
       )}
 

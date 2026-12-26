@@ -52,6 +52,10 @@ export interface ClipSuggestion {
   score: number; // 0-100
   reason: string;
   transcriptPreview: string;
+  /** What kind of moment it is, for pipelines that classify them. */
+  category?: string | null;
+  /** Why it was looked at but isn't recommended. Absent or null = recommended. */
+  rejected?: string | null;
 }
 
 export type JobStatus =
@@ -73,10 +77,11 @@ export function isCaptionStyle(v: unknown): v is CaptionStyle {
 /**
  * The kind of video a project contains. This selects which analysis pipeline
  * runs: `talking` uses the transcript/narrative engine; `smash_ultimate` uses
- * the gameplay-signal engine (HUD OCR + audio/scene signals). New categories
- * (other games, podcasts, etc.) are added here and branched in the job manager.
+ * the gameplay-signal engine (HUD OCR + audio/scene signals); `gta6` has a
+ * vision model watch the footage (lib/highlights). New categories (other games,
+ * podcasts, etc.) are added here and branched in the job manager.
  */
-export const CLIP_CATEGORIES = ["talking", "smash_ultimate"] as const;
+export const CLIP_CATEGORIES = ["talking", "smash_ultimate", "gta6"] as const;
 export type ClipCategory = (typeof CLIP_CATEGORIES)[number];
 
 export function isClipCategory(v: unknown): v is ClipCategory {

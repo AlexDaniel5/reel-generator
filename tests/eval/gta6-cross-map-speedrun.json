@@ -1,0 +1,120 @@
+{
+  "videoId": "sWbXgew9axY",
+  "title": "Attempting To Break The GTA 6 Cross-Map World Record",
+  "durationSec": 1493.6,
+  "labelledBy": "Claude, from frames every 2s plus the captions, before any model output was seen. Not yet reviewed by a person.",
+  "notes": "strong = a creator would plausibly post it. ok = something real happens but it is weaker or repetitive. Times are seconds.",
+  "moments": [
+    {
+      "start": 788,
+      "end": 808,
+      "at": 798,
+      "grade": "strong",
+      "what": "Asks viewers to wish him luck, then immediately hits a deer and loses control"
+    },
+    {
+      "start": 820,
+      "end": 854,
+      "at": 830,
+      "grade": "strong",
+      "what": "Notices the fuel is critically low mid-run and begs the bike to reach a gas station"
+    },
+    {
+      "start": 940,
+      "end": 980,
+      "at": 955,
+      "grade": "strong",
+      "what": "Crashes a perfect run because he was pushing a loose earbud back in, then switches to headphones"
+    },
+    {
+      "start": 988,
+      "end": 1018,
+      "at": 1010,
+      "grade": "strong",
+      "what": "Praises GTA 6 traffic for not hitting him, crashes, then gets wiped out by a car: 'There's the GTA I know'"
+    },
+    {
+      "start": 486,
+      "end": 502,
+      "at": 492,
+      "grade": "strong",
+      "what": "Celebrates clearing the jump for the first time and wrecks a second later"
+    },
+    {
+      "start": 880,
+      "end": 902,
+      "at": 896,
+      "grade": "ok",
+      "what": "Tests short boosts, near miss, then collides with another biker"
+    },
+    {
+      "start": 292,
+      "end": 310,
+      "at": 302,
+      "grade": "ok",
+      "what": "First attempt ends in the woods after misjudging a tight turn"
+    },
+    {
+      "start": 458,
+      "end": 484,
+      "at": 469,
+      "grade": "ok",
+      "what": "Repeats the same mistake at the same bend and calls himself stupid"
+    },
+    {
+      "start": 526,
+      "end": 546,
+      "at": 531,
+      "grade": "ok",
+      "what": "Traffic ends a good run"
+    },
+    {
+      "start": 580,
+      "end": 596,
+      "at": 583,
+      "grade": "ok",
+      "what": "Falls into the undergrowth at the same dirt path again"
+    },
+    {
+      "start": 686,
+      "end": 712,
+      "at": 698,
+      "grade": "ok",
+      "what": "Finishes in 6:26 by flying off the end of the track"
+    },
+    {
+      "start": 1028,
+      "end": 1044,
+      "at": 1033,
+      "grade": "ok",
+      "what": "Overshoots the shortcut and lands in the bushes"
+    },
+    {
+      "start": 1392,
+      "end": 1418,
+      "at": 1403,
+      "grade": "ok",
+      "what": "On world-record pace, misses the shortcut in the dark and crashes"
+    },
+    {
+      "start": 1434,
+      "end": 1458,
+      "at": 1446,
+      "grade": "ok",
+      "what": "Finishes in 6:09, just under his goal, while flying into the rocks"
+    }
+  ],
+  "loudnessBaseline": {
+    "notes": "What the old loudness detector recommended for this video.",
+    "clips": [
+      [19.6, 35.6],
+      [216.1, 232.1],
+      [293.6, 309.6],
+      [395.1, 411.1],
+      [420.1, 436.1],
+      [541.6, 557.6],
+      [573.6, 589.6],
+      [810.6, 826.6]
+    ]
+  }
+}

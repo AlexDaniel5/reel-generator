@@ -12,6 +12,8 @@ import { captionNeed, resolveTranscript } from "@/lib/transcription/resolve";
 import { getClipSelectionProvider, type ClipSelectionProvider } from "@/lib/ai";
 import { enforceClipLimits } from "@/lib/clips/limits";
 import { analyzeGameplay, selectSmashClips, ultimateHudModel } from "@/lib/gameplay";
+import { findHighlights, GTA6, type Highlight } from "@/lib/highlights";
+import { getVisionModel, type VisionModel } from "@/lib/vision";
 import { probeVideo } from "@/lib/video/metadata";
 import { renderClip } from "@/lib/video/render";
 import { randomFilename } from "@/utils/fs";
@@ -20,6 +22,7 @@ import { isCaptionStyle, isClipCategory } from "@/types";
 import type { HudRegion } from "@/lib/gameplay/types";
 import type { VideoSource } from "@/lib/youtube/types";
 import { createLimiter } from "./limiter";
+import { limitRenders } from "./render-queue";
 import type { ProgressUpdate } from "./types";
 
 /**
@@ -36,7 +39,6 @@ interface ManagerState {
   /** Renders in progress or waiting, by clip id. `again` = asked for since. */
   renders: Map<string, { again: boolean }>;
   limitAnalyses: ReturnType<typeof createLimiter>;
-  limitRenders: ReturnType<typeof createLimiter>;
 }
 
 // Next.js can load this module more than once in a process (dev reloads, the
@@ -46,7 +48,6 @@ const state: ManagerState = (holder.__reelJobs ??= {
   analyses: new Set(),
   renders: new Map(),
   limitAnalyses: createLimiter(config.jobs.maxAnalyses),
-  limitRenders: createLimiter(config.jobs.maxRenders),
 });
 
 function sourcePath(projectId: string): string {
@@ -94,8 +95,15 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
     // Settle anything that would fail later (a missing API key, say) before
     // spending minutes on the download.
     const selector = category === "talking" ? getClipSelectionProvider() : null;
+    const vision = category === "gta6" ? getVisionModel() : null;
+    await vision?.ready();
     const video = await getVideoSourceProvider().getVideo(project.url, {
-      captions: category === "smash_ultimate" ? "skip" : captionNeed(getTranscriptionProvider()),
+      captions:
+        category === "talking"
+          ? captionNeed(getTranscriptionProvider())
+          : category === "gta6"
+            ? "optional" // speech helps explain a moment, but silent ones count too
+            : "skip",
     });
     disposeSource = video.dispose;
 
@@ -131,12 +139,19 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
 
     // 3-4. Analyze. The pipeline forks on the project category: talking-head
     // videos go through transcription + the narrative engine; Smash Ultimate
-    // videos go through gameplay-signal extraction + the Smash engine.
+    // videos go through gameplay-signal extraction + the Smash engine; GTA 6
+    // videos are watched and judged by a vision model.
     const found =
-      selector === null
-        ? await analyzeSmash(projectId, jobId, video.localPath, meta)
-        : await analyzeTalking(projectId, jobId, video, meta, selector);
-    const suggestions = enforceClipLimits(found, meta.durationSec, config.clips);
+      selector !== null
+        ? await analyzeTalking(projectId, jobId, video, meta, selector)
+        : vision !== null
+          ? await analyzeGta6(projectId, jobId, video, meta, vision)
+          : await analyzeSmash(projectId, jobId, video.localPath, meta);
+    const suggestions = enforceClipLimits(
+      found,
+      meta.durationSec,
+      vision !== null ? config.highlights : config.clips,
+    );
 
     // 5. Publish the results and "completed" together, so nobody can see one
     // without the other, even if the process dies right here.
@@ -153,6 +168,8 @@ async function runAnalysis(projectId: string, jobId: string): Promise<void> {
           score: s.score,
           reason: s.reason,
           transcriptPreview: s.transcriptPreview,
+          category: s.category,
+          rejected: s.rejected,
         })),
       }),
       prisma.job.update({
@@ -187,6 +204,15 @@ async function failAnalysis(projectId: string, jobId: string, message: string): 
   ]);
 }
 
+async function saveTranscript(projectId: string, transcript: Transcript): Promise<void> {
+  const row = { language: transcript.language, data: JSON.stringify(transcript) };
+  await prisma.transcript.upsert({
+    where: { projectId },
+    create: { projectId, ...row },
+    update: row,
+  });
+}
+
 /**
  * Talking-head analysis: get the real words (source captions, else speech-to-
  * text), then let the clip-selection provider choose moments from them.
@@ -204,11 +230,7 @@ async function analyzeTalking(
   await setJob(jobId, { status: "transcribing", stage: "Transcribing audio", progress: 40 });
 
   const transcript = await resolveTranscript(video, meta.durationSec, transcriber);
-  await prisma.transcript.upsert({
-    where: { projectId },
-    create: { projectId, language: transcript.language, data: JSON.stringify(transcript) },
-    update: { language: transcript.language, data: JSON.stringify(transcript) },
-  });
+  await saveTranscript(projectId, transcript);
 
   await prisma.project.update({ where: { id: projectId }, data: { status: "analyzing" } });
   await setJob(jobId, { status: "analyzing", stage: "Finding the best clips", progress: 70 });
@@ -263,6 +285,59 @@ async function analyzeSmash(
 }
 
 /**
+ * GTA 6 analysis: a vision model watches the video, then judges each promising
+ * moment up close. Moments it turned down are kept, marked with the reason, so a
+ * person can check its taste.
+ */
+async function analyzeGta6(
+  projectId: string,
+  jobId: string,
+  video: VideoSource,
+  meta: VideoMetadata,
+  vision: VisionModel,
+): Promise<ClipSuggestion[]> {
+  await prisma.project.update({ where: { id: projectId }, data: { status: "analyzing" } });
+  await setJob(jobId, { status: "analyzing", stage: "Reading the commentary", progress: 30 });
+
+  const transcript = await optionalTranscript(video, meta.durationSec);
+  if (transcript) await saveTranscript(projectId, transcript); // reels are captioned from this
+
+  const { recommended, rejected } = await findHighlights(
+    vision,
+    GTA6,
+    { sourcePath: video.localPath, meta, title: video.title, transcript },
+    config.highlights,
+    (stage, fraction) =>
+      setJob(jobId, { status: "analyzing", stage, progress: Math.round(30 + 65 * fraction) }),
+  );
+  return [...recommended, ...rejected].map(highlightSuggestion);
+}
+
+function highlightSuggestion(h: Highlight): ClipSuggestion {
+  return {
+    start: h.start,
+    end: h.end,
+    title: h.title.slice(0, 120),
+    hook: h.hook.slice(0, 200),
+    score: Math.max(1, h.score),
+    reason: h.rejected ? h.whatHappens : `${h.whatHappens} ${h.whyEntertaining}`,
+    transcriptPreview: "",
+    category: h.category,
+    rejected: h.rejected,
+  };
+}
+
+/** The words spoken, if they can be had. Gameplay is worth watching without them. */
+async function optionalTranscript(video: VideoSource, durationSec: number): Promise<Transcript | null> {
+  try {
+    return await resolveTranscript(video, durationSec, getTranscriptionProvider());
+  } catch (e) {
+    logger.info("continuing without a transcript", { cause: toAppError(e).message });
+    return null;
+  }
+}
+
+/**
  * Kick off a render for one generated clip (non-blocking). The clip row must
  * already be "queued". If the clip is rendering now, it renders again after.
  */
@@ -274,19 +349,17 @@ export function startRender(clipId: string): void {
   }
   const entry = { again: false };
   state.renders.set(clipId, entry);
-  void state
-    .limitRenders(async () => {
-      do {
-        entry.again = false;
-        await runRender(clipId);
-      } while (entry.again);
-      // Same tick as the check above, so a request can't fall in between.
-      state.renders.delete(clipId);
-    })
-    .catch((e) => {
-      state.renders.delete(clipId);
-      logger.error("render crashed", { clipId, cause: e });
-    });
+  void limitRenders(async () => {
+    do {
+      entry.again = false;
+      await runRender(clipId);
+    } while (entry.again);
+    // Same tick as the check above, so a request can't fall in between.
+    state.renders.delete(clipId);
+  }).catch((e) => {
+    state.renders.delete(clipId);
+    logger.error("render crashed", { clipId, cause: e });
+  });
 }
 
 async function runRender(clipId: string): Promise<void> {

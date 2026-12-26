@@ -1,4 +1,4 @@
-// Prisma schema for the YouTube Reels Generator.
+// Prisma schema for the Reel Generator.
 //
 // The runnable dev default is SQLite so the whole flow works without an
 // external database. To use PostgreSQL (as recommended for production):
@@ -69,6 +69,8 @@ model ClipSuggestion {
   score             Int
   reason            String
   transcriptPreview String
+  category          String? // what kind of moment, e.g. "fail" (gameplay only)
+  rejected          String? // why it isn't recommended; null = recommended
   createdAt         DateTime @default(now())
 
   clips GeneratedClip[]

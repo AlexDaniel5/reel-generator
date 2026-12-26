@@ -1,4 +1,5 @@
 import { config } from "@/lib/config";
+import { recoverLiveVerticalRenders } from "@/lib/live/vertical";
 import { logger } from "@/lib/logger";
 import { downloadDir } from "@/lib/youtube";
 import { removeStaleDownloads } from "./cleanup";
@@ -8,6 +9,7 @@ import { recoverInterruptedJobs } from "./manager";
 export async function onServerStart(): Promise<void> {
   try {
     await recoverInterruptedJobs();
+    await recoverLiveVerticalRenders();
   } catch (e) {
     // Most likely the database hasn't been created yet; the app can still start.
     logger.warn("could not check for interrupted jobs (has `npm run db:push` been run?)", {

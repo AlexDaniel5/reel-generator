@@ -47,7 +47,7 @@ export class HomePage {
 
   /** Which analysis pipeline to run. The mock video has a transcript but no
    *  gameplay audio, so specs use "Talking" (the form defaults to Smash). */
-  category(name: "Talking" | "Smash Ultimate") {
+  category(name: "Talking" | "Smash Ultimate" | "GTA 6") {
     return this.page
       .getByRole("radiogroup", { name: "Video category" })
       .getByRole("radio", { name });

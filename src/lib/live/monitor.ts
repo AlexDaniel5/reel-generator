@@ -441,7 +441,9 @@ export class LiveMonitor {
       logger.info("clip saved", { clipId: row.id, title: m.title, sec: Math.round(cut.durationSec), path: videoKey });
       if (config.live.autoVertical) {
         const { startLiveVerticalRender } = await import("./vertical");
-        startLiveVerticalRender(row.id);
+        await startLiveVerticalRender(row.id).catch((e) =>
+          logger.warn("could not start the vertical render", { clipId: row.id, cause: (e as Error).message }),
+        );
       }
     } catch (e) {
       const msg = (e as Error).message;
@@ -525,6 +527,11 @@ export class LiveMonitor {
       .catch(() => {});
     for (const h of [this.signalLog, this.chatLog, this.audioLog]) await h?.close().catch(() => {});
     await fs.rm(path.join(this.workDir, "segments"), { recursive: true, force: true }).catch(() => {});
+    if (config.live.autoVertical) {
+      // The process exits after this, which would leave reels half-rendered.
+      const { liveVerticalRendersDone } = await import("./vertical");
+      await liveVerticalRendersDone();
+    }
     this.resolveDone();
   }
 }

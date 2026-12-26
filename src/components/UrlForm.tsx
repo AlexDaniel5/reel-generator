@@ -9,6 +9,7 @@ import { Input } from "./ui/input";
 const CATEGORY_LABELS: Record<ClipCategory, string> = {
   talking: "Talking",
   smash_ultimate: "Smash Ultimate",
+  gta6: "GTA 6",
 };
 
 /** A segmented control for the analysis category — one connected group. */

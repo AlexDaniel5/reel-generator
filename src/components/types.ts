@@ -18,6 +18,8 @@ export interface SuggestionDto {
   score: number;
   reason: string;
   transcriptPreview: string;
+  category: string | null;
+  rejected: string | null;
 }
 
 export interface ClipDto {

@@ -81,6 +81,8 @@ export async function getProjectDetail(projectId: string) {
       score: s.score,
       reason: s.reason,
       transcriptPreview: s.transcriptPreview,
+      category: s.category,
+      rejected: s.rejected,
     })),
     clips: project.clips.map(clipDto),
   };

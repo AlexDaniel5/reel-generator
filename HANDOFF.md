@@ -88,6 +88,9 @@ src/
     transcription/       TranscriptionProvider: mock, openai (Whisper),
                          vtt.ts (parses YouTube captions → Transcript)
     ai/                  ClipSelectionProvider: mock (heuristic), anthropic
+    vision/              VisionModel: ollama (local), anthropic
+    highlights/          GTA 6: survey -> judge -> reject -> check (README has the
+                         overview); profiles/ holds what is specific to a game
     video/               ffmpeg.ts (safe execFile, static binaries),
                          metadata.ts (ffprobe), framing.ts (crop + fit layout),
                          captions.ts (cue building + ASS generation), render.ts
@@ -127,6 +130,12 @@ real implementation, implement the interface and wire it in the provider's
    hooks/questions/numbers, 10–30s windows) or `anthropic` (Claude, needs
    `AI_API_KEY`; model `claude-opus-4-8`). Returns start/end/title/hook/score/
    reason.
+
+**GTA 6 skips stage 3.** A vision model watches the footage (`lib/highlights`,
+`VISION_PROVIDER`). An earlier version ranked loudness peaks; on a real video none
+of its 8 picks was one of the strong moments, so don't bring loudness back as a score or as a
+fallback. Judge changes with `scripts/eval-highlights.ts` and by watching the
+rendered clips, not by unit tests.
 
 ---
 
@@ -236,6 +245,9 @@ headings — those were the AI tells we removed.
 - Multiple stale `next start` servers accumulated during testing on ports
   3000–3400. If a page shows old behavior, you're likely hitting a stale server
   or an old DB project — restart cleanly and create a NEW project.
+- **The local vision model needs about 18 of the GPU's 24 GB.** If a Windows
+  program is using the GPU, requests go from ~15 seconds to minutes and the whole
+  PC stutters. Check `nvidia-smi` first; WSL can't list Windows programs there.
 - `rm -rf .next` requires a rebuild before `npm run start` (else "no production
   build" error).
 - Use `/tmp/claude-.../scratchpad` for temp files, not the repo.

@@ -107,7 +107,7 @@ test.describe("media route", () => {
 
         const body = await res.text();
         expect(JSON.parse(body)).toMatchObject({ ok: false });
-        expect(body).not.toContain("youtube-reel-generator");
+        expect(body).not.toContain("reel-generator");
         expect(body).not.toContain("SQLite format");
         expect(body).not.toContain("DATABASE_URL");
       });

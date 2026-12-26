@@ -151,7 +151,7 @@ export async function renderVertical(clipId: string) {
   const c = await prisma.liveClip.findUnique({ where: { id: clipId } });
   if (!c) throw errors.notFound("Clip not found.");
   if (c.status !== "ready") throw errors.validation("This clip isn't ready yet.");
-  startLiveVerticalRender(clipId);
+  await startLiveVerticalRender(clipId);
   return { id: clipId, verticalStatus: "rendering" };
 }
 

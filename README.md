@@ -85,6 +85,8 @@ See `.env.example` for the full list. Key ones:
 | `STORAGE_PATH`           | `./storage`         | Local storage root |
 | `CLIP_MIN_SECONDS` / `CLIP_MAX_SECONDS` | `10` / `30` | Limits every suggested clip is kept within |
 | `MAX_CLIP_SUGGESTIONS`   | `8`                 | Max suggestions per video |
+| `VISION_PROVIDER`        | `ollama`            | Watches GTA 6 videos: `ollama` (local model) or `anthropic` (Claude, uses `AI_API_KEY`) |
+| `HIGHLIGHT_MIN_SCORE`    | `65`                | GTA 6 moments scoring below this are turned down |
 | `VIDEO_FRAMING`          | `fit`               | `fit` (whole frame on a plain background) or `crop` (zoom to fill) |
 | `MAX_CONCURRENT_RENDERS` / `MAX_CONCURRENT_ANALYSES` | `2` / `2` | How many jobs run at once; the rest wait |
 
@@ -113,6 +115,54 @@ API keys are read server-side only and are never exposed to the client.
 - **Real transcription** (`TRANSCRIPTION_PROVIDER=openai`) — an OpenAI Whisper
   (or compatible) API key.
 - **Real AI clip detection** (`CLIP_PROVIDER=anthropic`) — an Anthropic API key.
+- **GTA 6 highlights** — a local vision model (24 GB NVIDIA GPU) or an Anthropic
+  API key. See [GTA 6 highlights](#gta-6-highlights).
+
+---
+
+## GTA 6 highlights
+
+Projects in the **GTA 6** category don't go through the transcript engine. A
+vision model watches the footage and decides what, if anything, is worth posting:
+
+1. **Survey.** One small frame every 2 seconds across the whole video, a minute
+   at a time, with what was said. The model notes what might be a moment.
+2. **Judge.** Each noted moment is studied at about a frame a second, from 12
+   seconds before to 8 after. The model says what happens, points to the frames
+   that show it, picks the cut, and scores entertainment, surprise, payoff, hook,
+   context, visual interest, replay and shareability.
+3. **Reject.** Code combines the scores (0-100) and turns a moment down if no
+   frame shows the event, the model wouldn't post it, one key score is too low, or
+   the total is below `HIGHLIGHT_MIN_SCORE`.
+4. **Check.** What is left is looked at again, two frames a second around the key
+   instant, to correct or reject descriptions that don't match the picture.
+
+Loudness is not part of any score. The three biggest unexplained changes in sound
+or picture get one look each from the judge, and quiet instants are used to place
+cuts. The number of clips isn't fixed and can be zero. Moments that were turned
+down are listed under the suggestions with the reason.
+
+It needs a vision model, and says so if there isn't one:
+
+```bash
+npm run setup:vision   # once: downloads Ollama and the model (about 19 GB) into bin/ollama
+npm run vision         # keep running in a second terminal
+```
+
+The local model is free and private but needs an NVIDIA GPU with 24 GB, and uses
+about 18 GB of it while a video is analyzed. Close games and other heavy programs
+first: when the GPU's memory runs out, an analysis takes many times longer. To
+use Claude instead, set `VISION_PROVIDER="anthropic"` and `AI_API_KEY`; that costs
+money per video and sends frames to Anthropic.
+
+To support another game, add a profile next to
+`src/lib/highlights/profiles/gta6.ts`. To measure a change, run it on real
+footage against hand-written labels (`tests/eval/`):
+
+```bash
+npx tsx --env-file=.env scripts/eval-highlights.ts video.mp4 tests/eval/labels.json \
+  --captions video.vtt --cache /tmp/answers --render /tmp/reels
+```
 
 ---
 
@@ -199,6 +249,9 @@ src/
     youtube/                VideoSourceProvider: url parsing, mock, yt-dlp
     transcription/          TranscriptionProvider: mock, OpenAI Whisper
     ai/                     ClipSelectionProvider: heuristic mock, Claude
+    vision/                 VisionModel: local (Ollama), Claude
+    highlights/             finds gameplay highlights by watching the video
+      profiles/             what matters in each game (GTA 6)
     video/                  ffmpeg exec, ffprobe metadata, framing strategy,
                             caption/ASS generation, render pipeline
     storage/                StorageProvider: local filesystem
@@ -225,6 +278,7 @@ e2e/                        Playwright end-to-end tests
 - `VideoSourceProvider` — `getVideo(url)` (mock / yt-dlp)
 - `TranscriptionProvider` — `transcribe(videoPath)` (mock / OpenAI)
 - `ClipSelectionProvider` — `findClips(transcript, duration, opts)` (mock / Claude)
+- `VisionModel` — `ask({ images, prompt, schema })` (Ollama / Claude)
 - `VideoFramingStrategy` — `getCrop(video, segment)` (`CenterCropStrategy`; a
   future face/subject tracker implements the same interface)
 - `StorageProvider` — `save/get/delete/...` (local; S3-ready)
@@ -362,7 +416,8 @@ videos) are uploaded as the `playwright-report` artifact. Open a trace with
 - **Real providers:** yt-dlp, Whisper and Claude need network access and keys,
   and their results are not deterministic.
 - **Whether a clip is interesting:** the tests check that clips are complete,
-  correctly timed and within limits, not that they are good.
+  correctly timed and within limits, not that they are good. For GTA 6,
+  `scripts/eval-highlights.ts` measures that on real footage.
 - **Other browsers:** Firefox and WebKit are not run yet. The suite is
   Chromium-only for now.
 

@@ -59,11 +59,25 @@ export function SuggestionRow({
           {formatTimecode(suggestion.start)} – {formatTimecode(suggestion.end)}
           <span className="mx-1.5 text-foreground/25">·</span>
           {formatDuration(duration)}
+          {suggestion.category && (
+            <>
+              <span className="mx-1.5 text-foreground/25">·</span>
+              {suggestion.category.replace(/_/g, " ")}
+            </>
+          )}
         </div>
         <h4 className="mt-1 text-[15px] font-medium leading-snug">{suggestion.title}</h4>
-        <p className="mt-1 line-clamp-2 max-w-prose text-[13px] leading-relaxed text-muted-foreground">
+        <p
+          className={cn(
+            "mt-1 max-w-prose text-[13px] leading-relaxed text-muted-foreground",
+            !suggestion.category && "line-clamp-2",
+          )}
+        >
           {suggestion.reason}
         </p>
+        {suggestion.category && suggestion.hook && (
+          <p className="mt-1 text-[13px] text-foreground/80">Hook: “{suggestion.hook}”</p>
+        )}
         {/* Actions stack under content on narrow screens */}
         <div className="mt-2 sm:hidden">
           <Button size="sm" variant="secondary" onClick={onGenerate} disabled={generating}>
@@ -83,5 +97,28 @@ export function SuggestionRow({
         </Button>
       </div>
     </li>
+  );
+}
+
+/** Moments that were studied and turned down, and why. Kept out of the way. */
+export function RejectedMoments({ moments }: { moments: SuggestionDto[] }) {
+  if (moments.length === 0) return null;
+  return (
+    <details data-testid="rejected-moments" className="mt-6 text-[13px]">
+      <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+        Considered and turned down ({moments.length})
+      </summary>
+      <ul className="mt-3 space-y-3 border-l border-border pl-4">
+        {moments.map((m) => (
+          <li key={m.id} className="max-w-prose leading-relaxed">
+            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              {formatTimecode(m.start)} – {formatTimecode(m.end)} · {m.score}/100
+            </span>
+            <div>{m.reason}</div>
+            <div className="text-muted-foreground">Turned down: {m.rejected}</div>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
