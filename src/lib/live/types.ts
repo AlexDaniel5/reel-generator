@@ -17,7 +17,7 @@ export interface ChannelInfo {
 
 export interface ChatMessage {
   id: string;
-  /** Local receive time (epoch ms) — more precise than the server's 1s stamp. */
+  /** Local receive time (epoch ms) - more precise than the server's 1s stamp. */
   receivedAt: number;
   userId: number;
   username: string;
@@ -61,9 +61,9 @@ export interface AudioSecond {
   t: number; // epoch second (content time)
   rmsDb: number; // mean loudness
   peakDb: number; // loudest 50ms frame
-  /** Zero-crossing rate — a cheap brightness proxy (shouting/laughing is bright). */
+  /** Zero-crossing rate - a cheap brightness proxy (shouting/laughing is bright). */
   zcr: number;
-  /** Loudness variability (onsets / bursty speech) — stdev of 50ms frame dB. */
+  /** Loudness variability (onsets / bursty speech) - stdev of 50ms frame dB. */
   dynamics: number;
 }
 

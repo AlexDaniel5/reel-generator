@@ -7,7 +7,7 @@ import { logger } from "@/lib/logger";
 /**
  * Resolve the bundled ffmpeg / ffprobe binaries. Using the static packages
  * avoids a system dependency. All invocations go through `execFile` with an
- * argument array — never a shell string — so untrusted input can never be
+ * argument array - never a shell string - so untrusted input can never be
  * interpreted as a command.
  */
 

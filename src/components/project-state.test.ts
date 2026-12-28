@@ -10,8 +10,8 @@ function project(id: string, jobStatus: string, clips: string[] = []): ProjectDe
     hasTranscript: false, sourceVideo: null, suggestions: [],
     job: { id: `job-${id}`, status: jobStatus, stage: null, progress: 0, error: null },
     clips: clips.map((status, i) => ({
-      id: `${i}`, suggestionId: null, title: "", start: 0, end: 1, captionStyle: "classic",
-      status, error: null, hasVideo: false, updatedAt: "",
+      id: `${i}`, suggestionId: null, title: "", start: 0, end: 1, captionStyle: "classic", captionLook: {}, wordFixes: [],
+      status, error: null, note: null, hasVideo: false, updatedAt: "",
     })),
   };
 }

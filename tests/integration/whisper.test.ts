@@ -3,7 +3,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, it, expect, inject } from "vitest";
-import { OpenAiTranscriptionProvider, planChunks } from "@/lib/transcription/openai-provider";
+import { planChunks } from "@/lib/transcription/audio";
+import { OpenAiTranscriptionProvider } from "@/lib/transcription/openai-provider";
 import { FFMPEG_PATH } from "@/lib/video/ffmpeg";
 
 /** 60s of tone with a second of silence at 9, 19, 29, … so cuts have somewhere to go. */
@@ -53,6 +54,14 @@ describe("Whisper transcription", () => {
     expect(t.segments[0]!.words).toEqual([{ text: "part1", start: 1, end: 1.5 }]);
   });
 
+  it("transcribes only the requested stretch, with times on the video's clock", async () => {
+    const whole = await provider().transcribe(video);
+    const t = await provider().transcribe(video, { start: 30, end: 42.5 });
+    expect(uploads[1]).toBeLessThan(uploads[0]! / 3);
+    expect(t.segments[0]!.words).toEqual([{ text: "part2", start: 31, end: 31.5 }]);
+    expect(whole.segments[0]!.start).toBe(1);
+  });
+
   it("sends long audio in pieces cut at silences, with times on the original clock", async () => {
     const t = await provider(25).transcribe(video);
     const starts = t.segments.map((s) => s.start - 1);
@@ -77,7 +86,7 @@ describe("Whisper transcription", () => {
 
 describe("planChunks", () => {
   it("covers a three hour video without gaps, each piece far below the 25 MB limit", () => {
-    const chunks = planChunks(3 * 3600, [{ start: 1190, end: 1192 }]);
+    const chunks = planChunks(3 * 3600, [{ start: 1190, end: 1192 }], 20 * 60);
     expect(chunks[0]).toEqual({ start: 0, end: 1191 });
     chunks.slice(1).forEach((c, i) => expect(c.start).toBe(chunks[i]!.end));
     expect(chunks.at(-1)!.end).toBe(3 * 3600);

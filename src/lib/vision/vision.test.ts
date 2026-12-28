@@ -13,7 +13,8 @@ import { UnusableAnswer } from "./types";
 let server: Server;
 let base: string;
 let dir: string;
-let requests: { url: string; body: any }[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
+/** Whatever was sent: the two APIs take differently shaped requests. */
+let requests: { url: string; body: ReturnType<typeof JSON.parse> }[] = [];
 let replies: { status?: number; body: unknown }[] = [];
 
 beforeAll(async () => {

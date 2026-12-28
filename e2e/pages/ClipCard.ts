@@ -25,7 +25,7 @@ export class ClipCard {
     this.video = root.getByTestId("clip-video");
     this.downloadLink = root.getByRole("link", { name: "Download" });
     this.editButton = root.getByRole("button", { name: "Edit" });
-    this.titleInput = root.getByLabel("Title / hook");
+    this.titleInput = root.getByLabel("Title", { exact: true });
     this.startInput = root.getByLabel("Start · s");
     this.endInput = root.getByLabel("End · s");
     this.saveButton = root.getByRole("button", { name: "Save & re-render" });

@@ -26,7 +26,7 @@ interface ScoredCandidate {
  * it treats each high-interest sentence as a potential *peak*, then uses the
  * shared narrative engine to snap the clip to a clean start and a satisfying
  * resolution (peak → conclusion), scoring each candidate on interest + ending
- * quality + duration fit. Deterministic — good enough to exercise the full flow
+ * quality + duration fit. Deterministic - good enough to exercise the full flow
  * without an API, and it now produces clips that actually resolve.
  */
 export class MockClipSelectionProvider implements ClipSelectionProvider {

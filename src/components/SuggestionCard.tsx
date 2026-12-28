@@ -6,7 +6,7 @@ import { formatDuration, formatTimecode } from "@/utils/format";
 import type { SuggestionDto } from "./types";
 
 /**
- * A single suggestion rendered as a dividered list row — scannable like an
+ * A single suggestion rendered as a dividered list row - scannable like an
  * editor's cue sheet, not a card in a grid. The index doubles as the select
  * control.
  */
@@ -56,7 +56,7 @@ export function SuggestionRow({
       {/* Content */}
       <div className="min-w-0">
         <div className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
-          {formatTimecode(suggestion.start)} – {formatTimecode(suggestion.end)}
+          {formatTimecode(suggestion.start)} - {formatTimecode(suggestion.end)}
           <span className="mx-1.5 text-foreground/25">·</span>
           {formatDuration(duration)}
           {suggestion.category && (
@@ -112,7 +112,7 @@ export function RejectedMoments({ moments }: { moments: SuggestionDto[] }) {
         {moments.map((m) => (
           <li key={m.id} className="max-w-prose leading-relaxed">
             <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {formatTimecode(m.start)} – {formatTimecode(m.end)} · {m.score}/100
+              {formatTimecode(m.start)} - {formatTimecode(m.end)} · {m.score}/100
             </span>
             <div>{m.reason}</div>
             <div className="text-muted-foreground">Turned down: {m.rejected}</div>

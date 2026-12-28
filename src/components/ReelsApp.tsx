@@ -1,18 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { api, mediaUrl } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { api, mediaUrl, type PreviewInput } from "./api";
 import { clipSummary, phaseOf } from "./project-state";
 import { useProject } from "./useProject";
 import { UrlForm } from "./UrlForm";
 import { JobProgress } from "./JobProgress";
 import { RejectedMoments, SuggestionRow } from "./SuggestionCard";
 import { GeneratedClipCard } from "./GeneratedClipCard";
-import { CaptionStylePicker } from "./CaptionStylePicker";
+import { CaptionPreview } from "./CaptionPreview";
+import { CaptionLookPicker, CaptionStylePicker } from "./CaptionStylePicker";
 import { Button } from "./ui/button";
 import { LiveClipper } from "./LiveClipper";
 import { formatDuration } from "@/utils/format";
-import type { CaptionStyle, ClipCategory } from "@/types";
+import { normalizeLook } from "@/lib/video/caption-look";
+import type { CaptionLook, CaptionStyle, ClipCategory } from "@/types";
 
 /** Numbered section header with a hairline rule; the index hangs left on wide screens. */
 function SectionHead({
@@ -35,13 +37,16 @@ function SectionHead({
   );
 }
 
-export function ReelsApp() {
+export function ReelsApp({ defaultCaptionStyle }: { defaultCaptionStyle: CaptionStyle }) {
   const { open, openProject, refresh, connectionLost } = useProject();
   const [submitting, setSubmitting] = useState(false);
   /** A problem with something the user just did; analysis errors come from the server. */
   const [actionError, setActionError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>("classic");
+  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>(defaultCaptionStyle);
+  const [captionLook, setCaptionLook] = useState<CaptionLook>({});
+  const [adjusting, setAdjusting] = useState(false);
+  const adjustPanel = useRef<HTMLDivElement>(null);
   const [busyGenerate, setBusyGenerate] = useState(false);
   const [mode, setMode] = useState<"live" | "vod">("live");
 
@@ -52,6 +57,10 @@ export function ReelsApp() {
   useEffect(() => {
     if (projectId) setMode("vod");
   }, [projectId]);
+  // The panel opens under the list, which can be longer than the window.
+  useEffect(() => {
+    if (adjusting) adjustPanel.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [adjusting]);
   const phase = phaseOf(open);
   const working = submitting || phase === "analyzing" || phase === "loading";
   const error =
@@ -88,7 +97,7 @@ export function ReelsApp() {
     setBusyGenerate(true);
     setActionError(null);
     try {
-      await api.generateClips(projectId, ids, captionStyle);
+      await api.generateClips(projectId, ids, captionStyle, normalizeLook(captionStyle, captionLook));
       setSelected(new Set());
       await refresh(projectId);
     } catch (e) {
@@ -100,7 +109,7 @@ export function ReelsApp() {
 
   async function saveClip(
     clipId: string,
-    edit: { title: string; start: number; end: number; captionStyle: CaptionStyle },
+    edit: PreviewInput,
   ) {
     if (!projectId) return;
     await api.patchClip(clipId, edit);
@@ -126,10 +135,12 @@ export function ReelsApp() {
 
   const durationSec = project?.sourceVideo?.durationSec ?? 0;
   const recommended = project?.suggestions.filter((s) => !s.rejected) ?? [];
+  /** What the caption preview shows: the first clip picked, or else the first there is. */
+  const example = recommended.find((s) => selected.has(s.id)) ?? recommended[0];
 
   return (
     <main className="mx-auto max-w-[60rem] px-5 pb-24 pt-12 sm:px-8 sm:pt-16">
-      {/* Masthead — left aligned, deliberately asymmetric */}
+      {/* Masthead - left aligned, deliberately asymmetric */}
       <header className="flex flex-col gap-6 border-b border-border pb-10 sm:flex-row sm:items-end sm:justify-between">
         <div className="max-w-xl">
           <p className="kicker">Reels Generator</p>
@@ -172,7 +183,7 @@ export function ReelsApp() {
 
       {mode === "vod" && (
       <>
-      {/* Intake — the primary action, given room to breathe (no card) */}
+      {/* Intake - the primary action, given room to breathe (no card) */}
       <section className="mt-10 max-w-2xl">
         <label htmlFor="yt-url" className="kicker">
           YouTube URL
@@ -205,7 +216,7 @@ export function ReelsApp() {
         </section>
       )}
 
-      {/* 01 — Source */}
+      {/* 01 - Source */}
       {(phase === "ready" || phase === "analyzing") && project?.sourceVideo && (
         <section className="mt-16">
           <SectionHead index="01" title="Source" />
@@ -237,7 +248,7 @@ export function ReelsApp() {
         </section>
       )}
 
-      {/* 02 — Suggested clips */}
+      {/* 02 - Suggested clips */}
       {phase === "ready" && project && (
         <section className="mt-16">
           <SectionHead
@@ -272,11 +283,45 @@ export function ReelsApp() {
                 ))}
               </ol>
 
-              {/* Action bar — flat, opaque, functional (no glass) */}
+              {adjusting && example && projectId && (
+                <div
+                  ref={adjustPanel}
+                  data-testid="caption-panel"
+                  className="mt-8 flex flex-col gap-8 sm:flex-row sm:justify-between"
+                >
+                  <div>
+                    <h3 className="text-[15px] font-medium">Captions</h3>
+                    <p className="mb-5 mt-1 max-w-prose text-[13px] text-muted-foreground">
+                      Applies to every clip you generate next. Previewing “{example.title}”.
+                    </p>
+                    <CaptionLookPicker style={captionStyle} value={captionLook} onChange={setCaptionLook} />
+                  </div>
+                  <CaptionPreview
+                    projectId={projectId}
+                    input={{
+                      start: example.start,
+                      end: example.end,
+                      title: example.title,
+                      captionStyle,
+                      captionLook: normalizeLook(captionStyle, captionLook),
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* Action bar - flat, opaque, functional (no glass) */}
               <div className="sticky bottom-0 -mx-5 mt-4 flex flex-col gap-3 border-t border-border bg-background px-5 py-3 sm:-mx-8 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                   <span className="kicker">Captions</span>
                   <CaptionStylePicker value={captionStyle} onChange={setCaptionStyle} />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-expanded={adjusting}
+                    onClick={() => setAdjusting((v) => !v)}
+                  >
+                    {adjusting ? "Close preview" : "Adjust & preview"}
+                  </Button>
                 </div>
                 <Button
                   onClick={() => generate([...selected])}
@@ -293,7 +338,7 @@ export function ReelsApp() {
         </section>
       )}
 
-      {/* 03 — Your clips (contact sheet) */}
+      {/* 03 - Your clips (contact sheet) */}
       {project && project.clips.length > 0 && (
         <section className="mt-16">
           <SectionHead index="03" title="Your clips" meta={clipSummary(project.clips)} />

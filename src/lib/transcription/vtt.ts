@@ -157,8 +157,7 @@ function sequential(cues: RawCue[]): RawCue[] {
   return out;
 }
 
-function extractWords(rawCues: RawCue[]): TranscriptWord[] {
-  const rolling = isRolling(rawCues);
+function extractWords(rawCues: RawCue[], rolling: boolean): TranscriptWord[] {
   const cues = rolling ? rawCues : sequential(rawCues);
   const words: TranscriptWord[] = [];
   let shown: string[] = [];
@@ -179,7 +178,12 @@ function extractWords(rawCues: RawCue[]): TranscriptWord[] {
       const tokens = tokenize(fresh.map((l) => l.text).join(" "));
       // A lone word that scrolls in is untimed; don't stretch it over the cue.
       const end = rolling && tokens.length === 1 ? cue.start + spokenSeconds(tokens[0]!) : cue.end;
-      words.push(...spread(tokens, cue.start, Math.max(cue.start + 0.05, end)));
+      const shown: [number, number] = [cue.start, cue.end];
+      words.push(
+        ...spread(tokens, cue.start, Math.max(cue.start + 0.05, end)).map((w) =>
+          rolling ? w : { ...w, shown },
+        ),
+      );
     }
   }
 
@@ -192,7 +196,8 @@ function extractWords(rawCues: RawCue[]): TranscriptWord[] {
   return words;
 }
 
-function groupWords(words: TranscriptWord[]): TranscriptSegment[] {
+/** Divide words into segments at pauses, and at least every 12 words. */
+export function groupWords(words: TranscriptWord[]): TranscriptSegment[] {
   const segments: TranscriptSegment[] = [];
   let bucket: TranscriptWord[] = [];
   const flush = () => {
@@ -220,12 +225,16 @@ function groupWords(words: TranscriptWord[]): TranscriptSegment[] {
  * uploaded subtitle tracks (independent cues without word timings).
  */
 export function parseVttToTranscript(vtt: string, durationSec: number): Transcript {
-  const segments = groupWords(extractWords(parseCues(vtt)));
+  const cues = parseCues(vtt);
+  // Only machines make subtitles that scroll or time every word.
+  const rolling = isRolling(cues);
+  const segments = groupWords(extractWords(cues, rolling));
   const end = segments.length > 0 ? segments[segments.length - 1]!.end : 0;
   return {
     text: segments.map((s) => s.text).join(" "),
     language: "en",
     durationSec: durationSec > 0 ? durationSec : end,
     segments,
+    source: rolling ? "auto" : "uploaded",
   };
 }

@@ -1,17 +1,19 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { config } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { limitRenders } from "@/lib/jobs/render-queue";
 import { logger } from "@/lib/logger";
 import { getStorage } from "@/lib/storage";
+import { getTranscriptionProvider } from "@/lib/transcription";
 import { probeVideo } from "@/lib/video/metadata";
 import { renderClip } from "@/lib/video/render";
+import { prepareSubtitles } from "@/lib/video/subtitles";
 
 /**
  * Render a saved live clip as a 9:16 reel with the existing render pipeline
- * (title band + letterbox/crop). Live clips have no transcript, so no burned
- * captions — the title carries the context.
+ * (title band + letterbox/crop, and subtitles transcribed from the clip itself).
  */
 
 /** Renders in progress or waiting, by clip id. Shared like the render queue. */
@@ -68,15 +70,26 @@ async function renderVertical(clipId: string): Promise<void> {
     const meta = await probeVideo(src);
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "live-vert-"));
     const out = path.join(tmpDir, "vertical.mp4");
+    // Bold suits the short, loud moments these are, unless subtitles are off.
+    const captionStyle = config.render.captionStyle === "none" ? "none" : "bold";
+    const { clip: range, transcript, cover } = await prepareSubtitles({
+      sourcePath: src,
+      metadata: meta,
+      clip: { start: 0, end: meta.durationSec },
+      stored: null,
+      style: captionStyle,
+      look: {},
+      transcriber: getTranscriptionProvider(),
+    });
     await renderClip({
       sourcePath: src,
       metadata: meta,
-      transcript: null,
-      start: 0,
-      end: meta.durationSec,
+      transcript,
+      cover,
+      ...range,
       // On a reel the quoted chat line is the hook; drop the "Chat loses it:" label.
       title: /:\s*"(.+)"$/.exec(clip.title)?.[1] ?? clip.title,
-      captionStyle: "bold",
+      captionStyle,
       outputPath: out,
     });
     const key = await storage.saveFile(out, clip.storagePath.replace(/\.mp4$/, ".vertical.mp4"));

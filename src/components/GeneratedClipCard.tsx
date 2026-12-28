@@ -1,14 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
-import { CaptionStylePicker } from "./CaptionStylePicker";
-import { mediaUrl } from "./api";
+import { CaptionPreview } from "./CaptionPreview";
+import { CaptionLookPicker, CaptionStylePicker } from "./CaptionStylePicker";
+import { WordsEditor } from "./WordsEditor";
+import { mediaUrl, type PreviewInput } from "./api";
 import { cn } from "@/utils/cn";
 import { formatTimecode } from "@/utils/format";
-import { isCaptionStyle, type CaptionStyle } from "@/types";
+import { normalizeLook } from "@/lib/video/caption-look";
+import { isCaptionStyle, type CaptionLook, type CaptionStyle, type WordFix } from "@/types";
 import type { ClipDto } from "./types";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -17,6 +20,12 @@ const STATUS_LABEL: Record<string, string> = {
   queued: "queued",
   failed: "failed",
 };
+
+const EXISTING_LABEL = { auto: "", keep: "keeps the video’s own", replace: "replaces the video’s own" };
+
+function describeCaptions(style: string, { existing = "auto", ...look }: CaptionLook): string {
+  return [style, ...Object.values(look), EXISTING_LABEL[existing]].filter(Boolean).join(" · ");
+}
 
 export function GeneratedClipCard({
   clip,
@@ -28,12 +37,7 @@ export function GeneratedClipCard({
   clip: ClipDto;
   projectId: string;
   durationSec: number;
-  onSave: (edit: {
-    title: string;
-    start: number;
-    end: number;
-    captionStyle: CaptionStyle;
-  }) => Promise<void>;
+  onSave: (edit: PreviewInput) => Promise<void>;
   onRetry: () => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
@@ -43,6 +47,9 @@ export function GeneratedClipCard({
   const [style, setStyle] = useState<CaptionStyle>(
     isCaptionStyle(clip.captionStyle) ? clip.captionStyle : "classic",
   );
+  const [look, setLook] = useState<CaptionLook>(clip.captionLook);
+  const [fixes, setFixes] = useState<WordFix[]>(clip.wordFixes);
+  const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -57,9 +64,31 @@ export function GeneratedClipCard({
       setStart(clip.start);
       setEnd(clip.end);
       if (isCaptionStyle(clip.captionStyle)) setStyle(clip.captionStyle);
+      setLook(clip.captionLook);
+      setFixes(clip.wordFixes);
+      setPreviewing(false);
       setLocalError(null);
     }
     setEditing((v) => !v);
+  }
+
+  const edit = {
+    title,
+    start,
+    end,
+    captionStyle: style,
+    captionLook: normalizeLook(style, look),
+    wordFixes: fixes,
+  };
+
+  const video = useRef<HTMLVideoElement>(null);
+  const stopAt = useRef(Infinity);
+  /** Play a moment of the reel, to hear what is said there. */
+  function listen(from: number, to: number) {
+    if (!video.current) return;
+    stopAt.current = to;
+    video.current.currentTime = from;
+    void video.current.play().catch(() => {});
   }
 
   async function save() {
@@ -70,7 +99,7 @@ export function GeneratedClipCard({
     }
     setSaving(true);
     try {
-      await onSave({ title, start, end, captionStyle: style });
+      await onSave(edit);
       setEditing(false);
     } catch (e) {
       setLocalError(e instanceof Error ? e.message : "Failed to save.");
@@ -88,7 +117,13 @@ export function GeneratedClipCard({
             <video
               data-testid="clip-video"
               key={src}
+              ref={video}
               src={src}
+              onTimeUpdate={(e) => {
+                if (e.currentTarget.currentTime < stopAt.current) return;
+                stopAt.current = Infinity;
+                e.currentTarget.pause();
+              }}
               controls
               playsInline
               className="h-full w-full"
@@ -114,7 +149,7 @@ export function GeneratedClipCard({
       <div className="mt-3 max-w-[240px]">
         <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
           <span data-testid="clip-timecode">
-            {formatTimecode(clip.start)}–{formatTimecode(clip.end)}
+            {formatTimecode(clip.start)}-{formatTimecode(clip.end)}
           </span>
           <span
             data-testid="clip-status"
@@ -144,8 +179,15 @@ export function GeneratedClipCard({
           data-testid="clip-caption-style"
           className="mt-0.5 font-mono text-[11px] text-muted-foreground"
         >
-          {clip.captionStyle}
+          {clip.captionStyle === "none"
+            ? "no captions"
+            : describeCaptions(clip.captionStyle, clip.captionLook)}
         </p>
+        {clip.note && (
+          <p data-testid="clip-note" className="mt-1.5 text-[13px] leading-snug text-muted-foreground">
+            {clip.note}
+          </p>
+        )}
 
         <div className="mt-2.5 flex items-center gap-4">
           {ready && (
@@ -176,9 +218,9 @@ export function GeneratedClipCard({
       </div>
 
       {editing && (
-        <div className="mt-4 flex max-w-[280px] flex-col gap-3 border-t border-border pt-4">
+        <div className="mt-4 flex max-w-[300px] flex-col gap-3 border-t border-border pt-4">
           <div>
-            <Label htmlFor={`title-${clip.id}`}>Title / hook</Label>
+            <Label htmlFor={`title-${clip.id}`}>Title</Label>
             <Input
               id={`title-${clip.id}`}
               value={title}
@@ -217,13 +259,21 @@ export function GeneratedClipCard({
           <div>
             <Label>Caption style</Label>
             <div className="mt-1.5">
-              <CaptionStylePicker value={style} onChange={setStyle} />
+              <CaptionStylePicker value={style} onChange={setStyle} compact />
             </div>
           </div>
+          <CaptionLookPicker style={style} value={look} onChange={setLook} compact />
+          {ready && clip.captionStyle !== "none" && style !== "none" && (
+            <WordsEditor clipId={clip.id} fixes={fixes} onChange={setFixes} onListen={listen} />
+          )}
+          {previewing && end > start && <CaptionPreview projectId={projectId} input={edit} />}
           {localError && <p className="text-[13px] text-destructive">{localError}</p>}
-          <div>
+          <div className="flex items-center gap-2">
             <Button size="sm" onClick={save} disabled={saving}>
               {saving ? "Re-rendering…" : "Save & re-render"}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setPreviewing((v) => !v)}>
+              {previewing ? "Hide preview" : "Preview"}
             </Button>
           </div>
         </div>

@@ -11,7 +11,7 @@ import { tokenKind, tokenize } from "@/lib/transcription/tokens";
  * moment the viewer feels *satisfied enough to stop* (the "resolution") are
  * usually DIFFERENT timestamps. `refineBoundaries` keeps the peak inside the clip
  * and picks the start/end pair that enters cleanly, resolves near where the
- * provider said the idea ends, and stays within the duration limits. Everything here is pure and cheap — no model calls — so it both
+ * provider said the idea ends, and stays within the duration limits. Everything here is pure and cheap - no model calls - so it both
  * powers the offline mock provider and tightens the LLM provider's rough spans.
  */
 
@@ -26,7 +26,7 @@ export const HOOK_WORDS = [
   "best", "crazy", "insane", "literally",
 ];
 
-/** Phrases that signal a thought is *concluding* — ideal places to end. */
+/** Phrases that signal a thought is *concluding* - ideal places to end. */
 const CONCLUSION_CUES = [
   "and that's", "that's why", "that's how", "that's the", "the point is",
   "the lesson", "bottom line", "in the end", "at the end of the day",
@@ -35,7 +35,7 @@ const CONCLUSION_CUES = [
   "ultimately", "in short", "that's what", "and that is", "finally",
 ];
 
-/** Phrases at the START of the NEXT sentence that mark a topic change — i.e. the
+/** Phrases at the START of the NEXT sentence that mark a topic change - i.e. the
  *  current sentence is a clean place to stop. */
 const TOPIC_SHIFT_CUES = [
   "so anyway", "anyway", "okay so", "ok so", "alright so", "now", "let's",
@@ -43,7 +43,7 @@ const TOPIC_SHIFT_CUES = [
   "on the other", "speaking of", "by the way", "switching",
 ];
 
-/** Words a sentence should not END on — leaves the thought dangling. */
+/** Words a sentence should not END on - leaves the thought dangling. */
 const DANGLING_TAIL = new Set([
   "and", "but", "so", "because", "or", "the", "a", "an", "to", "that", "with",
   "of", "for", "in", "on", "at", "is", "was", "were", "are", "like", "um",
@@ -51,7 +51,7 @@ const DANGLING_TAIL = new Set([
   "your", "his", "her", "their", "our", "its",
 ]);
 
-/** Words a sentence should not START on — they reference missing context,
+/** Words a sentence should not START on - they reference missing context,
  *  which means the clip is starting too late / mid-thought. */
 const ANAPHORA_HEAD = new Set([
   "and", "but", "so", "because", "or", "then", "also", "which", "it", "this",
@@ -237,7 +237,7 @@ export function endingScore(sentences: Sentence[], idx: number): number {
   // pause / natural_break
   score += Math.min(16, Math.max(0, s.gapAfter) * 18);
 
-  // topic_transition — next sentence starts a new subject
+  // topic_transition - next sentence starts a new subject
   const next = sentences[idx + 1];
   if (next && TOPIC_SHIFT_RE.test(next.text)) score += 10;
 
@@ -259,7 +259,7 @@ export function endingScore(sentences: Sentence[], idx: number): number {
 }
 
 /**
- * How clean it is to START a clip on this sentence — rewards a fresh entry and
+ * How clean it is to START a clip on this sentence - rewards a fresh entry and
  * hooks, penalizes starting mid-sentence or on a word that needs prior context.
  */
 export function startScore(sentences: Sentence[], idx: number): number {
@@ -279,7 +279,7 @@ export function startScore(sentences: Sentence[], idx: number): number {
   return score;
 }
 
-/** Interest/peak strength of a single sentence — the "something happens here". */
+/** Interest/peak strength of a single sentence - the "something happens here". */
 export function interestScore(sentences: Sentence[], idx: number): number {
   const s = sentences[idx];
   if (!s) return 0;

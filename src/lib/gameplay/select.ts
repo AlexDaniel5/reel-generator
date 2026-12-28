@@ -7,7 +7,7 @@ import { SHORT_GAME_SEC } from "./engine";
  *
  * The backbone is **audio energy**: on Smash footage the loudest moments are the
  * highlights (kills, big hits, crowd pops, commentator spikes), and this works
- * robustly across any game/stage/overlay — unlike reading the on-screen HUD,
+ * robustly across any game/stage/overlay - unlike reading the on-screen HUD,
  * which is brittle. Each prominent audio peak becomes a clip that opens on the
  * build-up and resolves just after the pop.
  *
@@ -123,8 +123,8 @@ function buildAudioCandidate(
     kind: "hype",
     comboDamage: 0,
     title: `Highlight ${rank + 1}`,
-    hook: "Big moment — likely a kill, combo, or crowd reaction",
-    reason: `Audio-energy spike at ${mm} (${peak.strength.toFixed(1)}x the baseline loudness) — on Smash footage these are the kills and hype moments. Clip opens on the build-up and resolves just after the pop.`,
+    hook: "Big moment - likely a kill, combo, or crowd reaction",
+    reason: `Audio-energy spike at ${mm} (${peak.strength.toFixed(1)}x the baseline loudness) - on Smash footage these are the kills and hype moments. Clip opens on the build-up and resolves just after the pop.`,
     preview: `Loud moment at ${mm} (${peak.strength.toFixed(1)}x baseline).`,
   };
 }

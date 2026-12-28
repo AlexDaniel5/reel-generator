@@ -4,7 +4,7 @@
  * file names and exit codes follow the real program so the provider's own
  * parsing is what gets tested.
  */
-import { appendFileSync, copyFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const url = args.at(-1);
@@ -36,6 +36,12 @@ if (captionsOnly) {
   // The second track is refused after the first was saved: exits non-zero.
   if (id.startsWith("partial")) fail("Unable to download video subtitles for 'en-orig': HTTP Error 429: Too Many Requests");
   process.exit(0);
+}
+
+// "refused0002" is refused twice, then served.
+if (id.startsWith("refused")) {
+  const tries = readFileSync(process.env.FAKE_YTDLP_LOG, "utf8").split("\n").filter((l) => l === `video ${id}`).length;
+  if (tries <= Number(id.slice(7))) fail("unable to download video data: HTTP Error 403: Forbidden");
 }
 
 copyFileSync(process.env.FAKE_YTDLP_VIDEO, out("mp4"));

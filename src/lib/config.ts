@@ -1,8 +1,9 @@
 import path from "node:path";
+import type { CaptionStyle } from "@/types";
 
 /**
  * Centralised, typed access to environment configuration. Never read
- * `process.env` directly elsewhere — import from here so defaults and
+ * `process.env` directly elsewhere - import from here so defaults and
  * validation live in one place.
  */
 
@@ -36,7 +37,7 @@ export function oneOf<T extends string>(name: string, allowed: readonly T[], fal
 }
 
 export type VideoSourceProviderName = "mock" | "ytdlp";
-export type TranscriptionProviderName = "mock" | "openai";
+export type TranscriptionProviderName = "mock" | "local" | "openai";
 export type ClipProviderName = "mock" | "anthropic";
 export type StorageProviderName = "local";
 
@@ -92,9 +93,11 @@ export const config = {
   transcription: {
     provider: oneOf<TranscriptionProviderName>(
       "TRANSCRIPTION_PROVIDER",
-      ["mock", "openai"],
+      ["mock", "local", "openai"],
       "mock",
     ),
+    // Where `npm run setup:speech` puts the local recognizer.
+    localDir: path.resolve(process.cwd(), str("TRANSCRIPTION_LOCAL_DIR", "./bin/speech")),
     apiKey: str("TRANSCRIPTION_API_KEY", ""),
     baseUrl: str("TRANSCRIPTION_BASE_URL", "https://api.openai.com/v1"),
     model: str("TRANSCRIPTION_MODEL", "whisper-1"),
@@ -153,7 +156,7 @@ export const config = {
   live: {
     // Default channel for `npm run live` (a Kick slug or URL).
     channel: str("LIVE_CHANNEL", "xqc"),
-    // Recording rendition cap. 720p60 is ~3.4 Mbps — plenty for reels.
+    // Recording rendition cap. 720p60 is ~3.4 Mbps - plenty for reels.
     maxHeight: num("LIVE_MAX_HEIGHT", 720),
     // Rolling footage buffer. Must exceed the longest clip + chat lag + post-roll.
     bufferSec: num("LIVE_BUFFER_SEC", 300),
@@ -170,7 +173,7 @@ export const config = {
     warmupSec: num("LIVE_WARMUP_SEC", 120),
     // Upper bound on clips per rolling hour; past it the bar rises.
     maxClipsPerHour: num("LIVE_MAX_CLIPS_PER_HOUR", 12),
-    // Render a 9:16 reel for each clip automatically (slower; off by default —
+    // Render a 9:16 reel for each clip automatically (slower; off by default -
     // you can render any clip on demand from the UI).
     autoVertical: bool("LIVE_AUTO_VERTICAL", false),
     // Write per-second signals to storage/live/<session>/signals.jsonl for
@@ -183,10 +186,15 @@ export const config = {
     path: path.resolve(process.cwd(), str("STORAGE_PATH", "./storage")),
   },
   render: {
+    // The caption style of a new reel until someone picks another. "none" means no
+    // subtitles; any one reel can still be switched either way.
+    captionStyle: (bool("SUBTITLES_ENABLED", true) ? "classic" : "none") as CaptionStyle,
+    // "blur" = cut the sides off so the video covers most of the frame, with a
+    //          blurred copy above and below, captions on it and no title (default).
     // "fit"  = show the whole horizontal frame, centered on a solid background
-    //          with title/captions on the bands (default).
+    //          with title/captions on the bands.
     // "crop" = zoom/center-crop the frame to fill 9:16.
-    framing: oneOf<"fit" | "crop">("VIDEO_FRAMING", ["fit", "crop"], "fit"),
+    framing: oneOf<"blur" | "fit" | "crop">("VIDEO_FRAMING", ["blur", "fit", "crop"], "blur"),
     // Background colour for the fit layout's bands.
     bandColor: str("VIDEO_BAND_COLOR", "white"),
   },

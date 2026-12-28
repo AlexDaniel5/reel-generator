@@ -144,7 +144,7 @@ export class KickChat extends EventEmitter<ChatEvents> {
             const d = typeof pub.data === "string" ? JSON.parse(pub.data) : pub.data;
             this.handleRaw(d, Date.now());
           } catch {
-            /* malformed payload — skip */
+            /* malformed payload - skip */
           }
         }
       }

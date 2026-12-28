@@ -4,7 +4,7 @@
  * every run starts from the same empty state and never touches dev.db.
  *
  * The reset deletes the dedicated SQLite file rather than using
- * `prisma db push --force-reset`, so it can only ever affect prisma/e2e.db —
+ * `prisma db push --force-reset`, so it can only ever affect prisma/e2e.db -
  * whatever DATABASE_URL happens to be in the surrounding shell.
  */
 import { execFileSync } from "node:child_process";

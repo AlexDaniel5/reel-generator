@@ -7,13 +7,13 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        // Solid vermilion — the one true primary action.
+        // Solid vermilion - the one true primary action.
         default: "bg-primary text-primary-foreground hover:brightness-[0.92]",
-        // Bordered ink — secondary, still clearly a button.
+        // Bordered ink - secondary, still clearly a button.
         secondary:
           "border border-foreground/25 bg-transparent text-foreground hover:bg-foreground/[0.06]",
         ghost: "text-foreground hover:bg-foreground/[0.06]",
-        // Tertiary — reads as an inline text link, not a button chrome.
+        // Tertiary - reads as an inline text link, not a button chrome.
         link: "h-auto p-0 text-foreground underline decoration-foreground/30 decoration-1 underline-offset-4 hover:decoration-foreground",
         destructive: "bg-destructive text-destructive-foreground hover:brightness-[0.92]",
       },

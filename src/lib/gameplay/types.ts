@@ -19,7 +19,7 @@ export interface HudSample {
   pLeft: number | null;
   /** Right player's damage percentage, or null when unreadable/absent. */
   pRight: number | null;
-  /** True when at least one percentage was legible — distinguishes "0%" from
+  /** True when at least one percentage was legible - distinguishes "0%" from
    *  "no HUD on screen" (menu / results / replay wipe). */
   digitsPresent: boolean;
 }
@@ -44,7 +44,7 @@ export interface GameEvent {
   comboDamage?: number;
   /** Victim's last legible percentage before the KO. */
   killPercent?: number;
-  /** %-increments per second across the climb — a rough execution-speed proxy. */
+  /** %-increments per second across the climb - a rough execution-speed proxy. */
   actionDensity?: number;
 }
 
@@ -56,7 +56,7 @@ export interface GameSegment {
   events: GameEvent[];
 }
 
-/** A loud moment in the audio — a crowd pop, a kill confirm, a commentator
+/** A loud moment in the audio - a crowd pop, a kill confirm, a commentator
  *  spike. `strength` is how many times the baseline energy the peak reached, so
  *  peaks can be ranked. This is the primary highlight signal for Smash footage
  *  (robust across games and far more reliable than reading the HUD). */
@@ -70,7 +70,7 @@ export interface GameplaySignals {
   durationSec: number;
   /** HUD readings in time order (empty when HUD OCR is disabled). */
   hud: HudSample[];
-  /** Audio-energy peaks, ranked by prominence — the primary highlight signal. */
+  /** Audio-energy peaks, ranked by prominence - the primary highlight signal. */
   audioPeaks: AudioMoment[];
   /** Timestamps (s) of detected scene cuts (game/menu/results transitions). */
   sceneCuts: number[];

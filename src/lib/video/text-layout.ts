@@ -1,4 +1,4 @@
-import { textWidth, type FontWeight } from "./fonts";
+import { textWidth, typeMetrics, type FontWeight } from "./fonts";
 
 export interface FittedText {
   lines: string[];
@@ -90,8 +90,8 @@ export function fitText(text: string, box: FitBox): FittedText {
   for (const { maxLines, breakWords } of attempts) {
     for (let size = box.fontSize; size >= box.minFontSize; size -= 2) {
       const lines = layout(size, breakWords);
-      // libass makes each line exactly as tall as the font size.
-      if (lines && lines.length <= maxLines && lines.length * size <= box.maxHeight) {
+      const height = (lines?.length ?? 0) * typeMetrics(size, box.weight).lineStep;
+      if (lines && lines.length <= maxLines && height <= box.maxHeight) {
         return { lines, fontSize: size };
       }
     }
@@ -102,7 +102,7 @@ export function fitText(text: string, box: FitBox): FittedText {
   const pieces = words.flatMap((w) => splitLongWord(w, width, box.maxWidth));
   const lines = greedyWrap(pieces, width, box.maxWidth).slice(
     0,
-    Math.max(1, Math.floor(box.maxHeight / size)),
+    Math.max(1, Math.floor(box.maxHeight / typeMetrics(size, box.weight).lineStep)),
   );
   let last = lines[lines.length - 1]!;
   while (last && width(`${last}\u2026`) > box.maxWidth) last = last.slice(0, -1);

@@ -26,7 +26,7 @@ const MIN_STANDALONE = 40;
 /**
  * A semantic "moment" the model found in the transcript. It deliberately
  * separates the *peak* (the most interesting instant) from the *resolution*
- * (where the idea concludes) — these are usually different timestamps — and the
+ * (where the idea concludes) - these are usually different timestamps - and the
  * natural *idea start*. The deterministic narrative engine then snaps these
  * rough spans to real sentence/pause boundaries.
  */
@@ -71,7 +71,7 @@ export class AnthropicClipSelectionProvider implements ClipSelectionProvider {
 
     const system = [
       "You are an expert short-form video editor who cuts Shorts/Reels/TikToks",
-      "from long videos. A great clip is not just an interesting sentence — it is",
+      "from long videos. A great clip is not just an interesting sentence - it is",
       "a complete little story: HOOK -> CONTEXT -> BUILD-UP -> PEAK -> RESOLUTION.",
       "",
       "Your job is to find self-contained moments that make sense WITHOUT the rest",
@@ -80,7 +80,7 @@ export class AnthropicClipSelectionProvider implements ClipSelectionProvider {
       "",
       "CRITICAL: for each moment, distinguish THREE different timestamps:",
       "- ideaStart: where the idea/story naturally BEGINS (so the viewer has",
-      "  enough context — not mid-sentence, not referencing something unseen).",
+      "  enough context - not mid-sentence, not referencing something unseen).",
       "- peakStart/peakEnd: the single most interesting/exciting instant.",
       "- resolutionEnd: where the idea CONCLUDES and the viewer feels satisfied",
       "  (a punchline, realization, answer, or takeaway). This is usually LATER",

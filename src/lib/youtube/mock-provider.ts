@@ -12,8 +12,8 @@ import type { VideoSource, VideoSourceProvider } from "./types";
 /**
  * Development provider that generates a real, playable synthetic 16:9 video
  * locally with ffmpeg (color test pattern + tone). This lets the entire
- * pipeline — transcription, clip detection, vertical rendering with burned
- * captions, preview, export — run and be verified fully offline, with no
+ * pipeline - transcription, clip detection, vertical rendering with burned
+ * captions, preview, export - run and be verified fully offline, with no
  * network access, yt-dlp, or API keys.
  */
 export class MockVideoSourceProvider implements VideoSourceProvider {

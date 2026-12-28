@@ -1,4 +1,5 @@
 import { config } from "@/lib/config";
+import { LocalTranscriptionProvider } from "./local-provider";
 import { MockTranscriptionProvider } from "./mock-provider";
 import { OpenAiTranscriptionProvider } from "./openai-provider";
 import type { TranscriptionProvider } from "./types";
@@ -12,6 +13,8 @@ export function getTranscriptionProvider(): TranscriptionProvider {
         config.transcription.baseUrl,
         config.transcription.model,
       );
+    case "local":
+      return new LocalTranscriptionProvider(config.transcription.localDir);
     case "mock":
     default:
       return new MockTranscriptionProvider();

@@ -11,7 +11,7 @@ import type { DetectedMoment, MomentKind } from "./types";
  * (laughing, hype, shock) from many distinct chatters, often in unison. Loud
  * audio alone is a weak signal on a react stream (videos, music, game sfx are
  * loud all the time), so audio only ever *boosts* a chat-confirmed moment and
- * helps place the peak and the clip boundaries — it cannot trigger a clip.
+ * helps place the peak and the clip boundaries - it cannot trigger a clip.
  *
  * Every signal is scored against a robust rolling baseline (median / MAD of
  * the last N minutes) so thresholds adapt to the streamer's normal chat speed
@@ -435,7 +435,7 @@ function contentWords(text: string): string[] {
 /**
  * Title from what chat said about the moment: the line whose descriptive
  * words (not emotes/reactions/stopwords) are echoed by the most other
- * messages — e.g. "5 FPS" or "he fell off the map". Falls back to a
+ * messages - e.g. "5 FPS" or "he fell off the map". Falls back to a
  * meaningful unison line, then to the dominant emote.
  */
 export function makeTitle(kind: MomentKind, w: ChatWindow): string {

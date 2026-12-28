@@ -87,8 +87,11 @@ model GeneratedClip {
   startSec     Float
   endSec       Float
   captionStyle String  @default("classic")
+  captionLook  String? // JSON CaptionLook: what was changed about that style
+  wordFixes    String? // JSON WordFix[]: words of its captions that were corrected by hand
   status       String  @default("queued") // queued | rendering | completed | failed
   error        String?
+  note         String? // something to know about the finished reel's subtitles
   storagePath  String? // path to the rendered mp4 within the storage provider
 
   createdAt DateTime @default(now())

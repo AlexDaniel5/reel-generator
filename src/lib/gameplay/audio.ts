@@ -5,7 +5,7 @@ import { logger } from "@/lib/logger";
 import type { AudioMoment } from "./types";
 
 /**
- * Audio-energy peak detection — the primary highlight signal for Smash footage.
+ * Audio-energy peak detection - the primary highlight signal for Smash footage.
  * Loud moments (a crowd pop, a kill confirm, a hit, a commentator spike) stand
  * out as prominent local maxima in the loudness envelope. On a real tournament
  * VOD the strongest peak reliably lands on a big play (e.g. a game-ending KO),
@@ -18,7 +18,7 @@ import type { AudioMoment } from "./types";
  * language-agnostic.
  */
 
-const SAMPLE_RATE = 4000; // Hz, mono — enough for a loudness envelope
+const SAMPLE_RATE = 4000; // Hz, mono - enough for a loudness envelope
 const WINDOW_SEC = 0.5; // envelope resolution
 const MIN_PEAK_SPACING_SEC = 3; // a peak must be the local max within +/- this
 const MAX_PEAKS = 60; // keep the most prominent; selection uses the top few

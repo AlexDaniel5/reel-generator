@@ -35,7 +35,7 @@ test.describe("clip editing", () => {
     const assertEditedCard = async () => {
       await expect(card.title).toHaveText(edit.title);
       await expect(card.captionStyleLabel).toHaveText("minimal");
-      await expect(card.timecode).toHaveText("0:05–0:15");
+      await expect(card.timecode).toHaveText("0:05-0:15");
     };
 
     await test.step("card shows the new values", assertEditedCard);
@@ -69,6 +69,93 @@ test.describe("clip editing", () => {
       await writeFile(file, await res.body());
       expect(Math.abs((await probeDuration(file)) - 10)).toBeLessThan(0.5);
     });
+
+    await test.step("captions can be adjusted and previewed before rendering", async () => {
+      await card.root.getByRole("radio", { name: "Large" }).click();
+      await card.root.getByRole("radio", { name: "Top" }).click();
+      await card.root.getByRole("button", { name: "Preview", exact: true }).click();
+      const preview = card.root.getByTestId("caption-preview");
+      await expect(preview).toHaveAttribute("data-busy", "false", { timeout: 30_000 });
+      await expect
+        .poll(() => preview.locator("video").evaluate((v: HTMLVideoElement) => [v.videoWidth, v.videoHeight]))
+        .toEqual([540, 960]);
+      expect((await getClip(request, original.id)).captionLook).toEqual({}); // only looked at so far
+
+      await card.saveAndRerender();
+      await card.waitUntilReady();
+      await expect(card.captionStyleLabel).toHaveText("minimal · large · top");
+      expect((await getClip(request, original.id)).captionLook).toEqual({ size: "large", position: "top" });
+      await card.openEditor();
+      await expect(card.root.getByRole("radio", { name: "Large" })).toHaveAttribute("aria-checked", "true");
+    });
+
+    await test.step("captions the video already has are kept if asked for", async () => {
+      const existing = card.root.getByRole("radiogroup", { name: "Captions the video already has" });
+      await expect(existing.getByRole("radio", { name: "Auto" })).toHaveAttribute("aria-checked", "true");
+      await existing.getByRole("radio", { name: "Keep" }).click();
+      await card.saveAndRerender();
+      await card.waitUntilReady();
+      await expect(card.captionStyleLabel).toHaveText("minimal · large · top · keeps the video’s own");
+      expect((await getClip(request, original.id)).captionLook).toEqual({
+        size: "large",
+        position: "top",
+        existing: "keep",
+      });
+      // This video has none, so there is nothing to say about them.
+      await expect(card.root.getByTestId("clip-note")).toHaveCount(0);
+      await card.openEditor();
+    });
+
+    await test.step("captions can be turned off", async () => {
+      await card.edit({ captionStyle: "Off" });
+      await card.saveAndRerender();
+      await card.waitUntilReady();
+      await expect(card.captionStyleLabel).toHaveText("no captions");
+      expect((await getClip(request, original.id)).captionStyle).toBe("none");
+    });
+  });
+
+  test("a word of the captions can be corrected", async ({ home, page, request }) => {
+    const project = await analyzeVideo(request, youtubeUrl(VIDEO_IDS.words));
+    const original = await renderClip(request, project.id, project.suggestions[0]!.id);
+    await home.goto(project.id);
+    const card = home.clip(0);
+    await card.waitUntilReady();
+    await card.openEditor();
+
+    const words = card.root.getByTestId("words-editor");
+    const second = words.getByTestId("word").nth(1);
+    await expect(second).toBeVisible();
+    const heard = (await second.textContent())!;
+    await second.click();
+    const input = words.getByTestId("word-form").getByRole("textbox");
+    await expect(input).toHaveValue(heard);
+    await input.fill("corrected words");
+    await expect(second).toHaveText("corrected words");
+    // Nobody has to like it.
+    await words.getByRole("button", { name: "Undo" }).click();
+    await expect(second).toHaveText(heard);
+    await input.fill("corrected");
+
+    // The preview shows it before anything is saved.
+    const [preview] = await Promise.all([
+      page.waitForRequest((r) => r.url().endsWith("/preview") && r.method() === "POST"),
+      card.root.getByRole("button", { name: "Preview", exact: true }).click(),
+    ]);
+    expect(preview.postDataJSON().wordFixes).toMatchObject([{ heard, text: "corrected" }]);
+    expect((await getClip(request, original.id)).wordFixes).toEqual([]);
+
+    expect((await card.saveAndRerender()).status()).toBe(200);
+    await card.waitUntilReady();
+    expect((await getClip(request, original.id)).wordFixes).toMatchObject([{ heard, text: "corrected" }]);
+
+    await page.reload();
+    await card.waitUntilReady();
+    await card.openEditor();
+    await expect(words.getByTestId("word").nth(1)).toHaveText("corrected");
+
+    const refused = await request.patch(`/api/clips/${original.id}`, { data: { wordFixes: [{ start: -1 }] } });
+    expect(refused.status()).toBe(400);
   });
 
   test("an end time before the start is rejected without saving", async ({

@@ -30,6 +30,7 @@ export const e2eEnv: Record<string, string> = {
   CLIP_MAX_SECONDS: "30",
   MAX_CLIP_SUGGESTIONS: "8",
   VIDEO_FRAMING: "fit",
+  SUBTITLES_ENABLED: "1",
   MOCK_PRIVATE_VIDEO_IDS: PRIVATE_VIDEO_ID,
   NEXT_TELEMETRY_DISABLED: "1",
 };

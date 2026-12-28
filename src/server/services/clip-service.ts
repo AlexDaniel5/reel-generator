@@ -1,8 +1,11 @@
 import { prisma } from "@/lib/db";
 import { errors } from "@/lib/errors";
+import { reviewOf, subtitlesFor } from "@/lib/jobs/clip-subtitles";
 import { startRender } from "@/lib/jobs/manager";
 import { createLimiter } from "@/lib/jobs/limiter";
-import { isCaptionStyle, type CaptionStyle } from "@/types";
+import { readFixes, storeFixes } from "@/lib/transcription/fixes";
+import { readLook, storeLook } from "@/lib/video/caption-look";
+import { isCaptionStyle, type CaptionLook, type CaptionStyle, type WordFix } from "@/types";
 
 /** Shape a GeneratedClip row into the UI DTO. */
 export function clipDto(c: {
@@ -12,8 +15,11 @@ export function clipDto(c: {
   startSec: number;
   endSec: number;
   captionStyle: string;
+  captionLook: string | null;
+  wordFixes: string | null;
   status: string;
   error: string | null;
+  note: string | null;
   storagePath: string | null;
   updatedAt: Date;
 }) {
@@ -24,8 +30,11 @@ export function clipDto(c: {
     start: c.startSec,
     end: c.endSec,
     captionStyle: c.captionStyle,
+    captionLook: isCaptionStyle(c.captionStyle) ? readLook(c.captionStyle, c.captionLook) : {},
+    wordFixes: readFixes(c.wordFixes),
     status: c.status,
     error: c.error,
+    note: c.status === "completed" ? c.note : null,
     hasVideo: !!c.storagePath,
     updatedAt: c.updatedAt.toISOString(),
   };
@@ -36,7 +45,7 @@ const oneAtATime = createLimiter(1);
 
 /**
  * Create clips from selected suggestions and start rendering each. Asking again
- * for a clip that already exists unchanged (same cut, title and caption style)
+ * for a clip that already exists unchanged (same cut, title and captions)
  * returns that clip instead of rendering an identical copy; if its render had
  * failed, it is retried.
  */
@@ -44,15 +53,18 @@ export function generateClipsFromSuggestions(
   projectId: string,
   suggestionIds: string[],
   captionStyle: CaptionStyle,
+  look: CaptionLook = {},
 ) {
-  return oneAtATime(() => generateClips(projectId, suggestionIds, captionStyle));
+  return oneAtATime(() => generateClips(projectId, suggestionIds, captionStyle, look));
 }
 
 async function generateClips(
   projectId: string,
   suggestionIds: string[],
   captionStyle: CaptionStyle,
+  look: CaptionLook,
 ) {
+  const captionLook = storeLook(captionStyle, look);
   const suggestions = await prisma.clipSuggestion.findMany({
     where: { projectId, id: { in: suggestionIds } },
   });
@@ -67,6 +79,7 @@ async function generateClips(
         startSec: s.startSec,
         endSec: s.endSec,
         captionStyle,
+        captionLook,
       },
     });
     if (existing) {
@@ -81,6 +94,7 @@ async function generateClips(
         startSec: s.startSec,
         endSec: s.endSec,
         captionStyle,
+        captionLook,
         status: "queued",
       },
     });
@@ -108,11 +122,23 @@ export async function getClip(clipId: string) {
   return clipDto(clip);
 }
 
+/** The words of a clip's captions, for somebody to check. Doesn't listen to it again if it was rendered. */
+export async function getClipWords(clipId: string) {
+  const clip = await prisma.generatedClip.findUnique({ where: { id: clipId } });
+  if (!clip) throw errors.notFound("Clip not found.");
+  const fixes = readFixes(clip.wordFixes);
+  return reviewOf(await subtitlesFor(clip, fixes), fixes);
+}
+
 export interface ClipEdit {
   title?: string;
   start?: number;
   end?: number;
   captionStyle?: string;
+  /** Replaces all adjustments. Left out, they stay as they are. */
+  captionLook?: CaptionLook;
+  /** Replaces all corrections. Left out, they stay as they are. */
+  wordFixes?: WordFix[];
 }
 
 /**
@@ -145,11 +171,16 @@ export async function editAndRerenderClip(clipId: string, edit: ClipEdit) {
     captionStyle = edit.captionStyle;
   }
 
+  const captionLook = isCaptionStyle(captionStyle)
+    ? storeLook(captionStyle, edit.captionLook ?? readLook(captionStyle, clip.captionLook))
+    : null;
+
+  const wordFixes = edit.wordFixes ? storeFixes(edit.wordFixes) : clip.wordFixes;
   const title = edit.title !== undefined ? edit.title.slice(0, 200) : clip.title;
 
   const updated = await prisma.generatedClip.update({
     where: { id: clipId },
-    data: { title, startSec: start, endSec: end, captionStyle, status: "queued", error: null },
+    data: { title, startSec: start, endSec: end, captionStyle, captionLook, wordFixes, status: "queued", error: null },
   });
 
   startRender(updated.id);

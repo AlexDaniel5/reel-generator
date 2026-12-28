@@ -1,4 +1,7 @@
-import type { ClipSegment, CropSettings, VideoMetadata } from "@/types";
+import { config } from "@/lib/config";
+import type { CaptionLook, ClipSegment, CropSettings, VideoMetadata } from "@/types";
+
+type CaptionPosition = NonNullable<CaptionLook["position"]>;
 
 export const TARGET_WIDTH = 1080;
 export const TARGET_HEIGHT = 1920;
@@ -7,7 +10,7 @@ const TARGET_AR = 9 / 16;
 /**
  * Strategy for choosing the crop rectangle used to reframe a landscape (or
  * arbitrary) source into a vertical 9:16 clip. Swapping in a face/subject
- * tracker later means implementing this interface — nothing else changes.
+ * tracker later means implementing this interface - nothing else changes.
  */
 export interface VideoFramingStrategy {
   readonly name: string;
@@ -103,6 +106,68 @@ export function computeFitLayout(video: VideoMetadata): FitLayout {
   };
 }
 
+/** The part of the source that is shown sharp, and where it goes in the frame. */
+export interface BlurLayout {
+  crop: { x: number; y: number; width: number; height: number };
+  /** Top of the picture, which is as wide as the frame. */
+  y: number;
+  height: number;
+}
+
+/** 3:4. Most of the frame, for a good half of a wide picture's width. */
+const BLUR_PICTURE_HEIGHT = 1440;
+
+/**
+ * "Blur" layout: the sides of a wide video are cut off so that the rest covers
+ * most of the frame, and what is left above and below is filled with a blurred
+ * copy. A video taller than 3:4 keeps its shape, up to the full frame.
+ */
+export function computeBlurLayout(video: VideoMetadata): BlurLayout {
+  const { width, height } = video;
+  const natural = Math.max(BLUR_PICTURE_HEIGHT, (TARGET_WIDTH * height) / width);
+  // Strips too thin to look intended are left out. A multiple of four has even margins.
+  const shown = natural > TARGET_HEIGHT - 100 ? TARGET_HEIGHT : Math.round(natural) & ~3;
+  const ar = TARGET_WIDTH / shown;
+  const cropW = Math.min(width, Math.round(height * ar)) & ~1;
+  const cropH = Math.min(height, Math.round(width / ar)) & ~1;
+  return {
+    crop: {
+      x: Math.floor((width - cropW) / 2),
+      y: Math.floor((height - cropH) / 2),
+      width: cropW,
+      height: cropH,
+    },
+    y: (TARGET_HEIGHT - shown) / 2,
+    height: shown,
+  };
+}
+
+/** Where the whole source picture ends up in the finished frame. Cropped, it sticks out. */
+export function picturePlacement(video: VideoMetadata, segment: ClipSegment) {
+  if (config.render.framing === "blur") {
+    const { crop, y, height } = computeBlurLayout(video);
+    const scale = { x: TARGET_WIDTH / crop.width, y: height / crop.height };
+    return {
+      x: -crop.x * scale.x,
+      y: y - crop.y * scale.y,
+      width: video.width * scale.x,
+      height: video.height * scale.y,
+    };
+  }
+  if (config.render.framing === "crop") {
+    const crop = getFramingStrategy().getCrop(video, segment);
+    const scale = { x: crop.targetWidth / crop.width, y: crop.targetHeight / crop.height };
+    return {
+      x: -crop.x * scale.x,
+      y: -crop.y * scale.y,
+      width: video.width * scale.x,
+      height: video.height * scale.y,
+    };
+  }
+  const fit = computeFitLayout(video);
+  return { x: fit.x, y: fit.y, width: fit.videoWidth, height: fit.videoHeight };
+}
+
 /**
  * Parts of a 1080x1920 frame that TikTok, Reels and Shorts cover with their own
  * interface (account name and description below, buttons on the right, tabs
@@ -121,31 +186,92 @@ export interface TextRegion {
 const BAND_GAP = 24; // space between text and the video's edge
 const EDGE_GAP = 40; // space between text and the edge of the frame
 
+/** Where the text of a reel goes. */
+export interface TextPlan {
+  /** Null for a layout that shows no title. */
+  title: TextRegion | null;
+  caption: TextRegion;
+  /** The captions are drawn over the picture, not on a plain band. */
+  captionOnVideo: boolean;
+}
+
+const TITLE_WIDTH = TARGET_WIDTH - 2 * 60;
+const CAPTION_WIDTH = TARGET_WIDTH - 2 * APP_UI.side;
+/** Room for two lines of captions. */
+const CAPTION_HEIGHT = 230;
+
 /**
- * Where the title and captions go around a fitted video. Both avoid the app UI
- * when the band has room. A tall source leaves bands too short for that; text
- * then uses the whole band, because covering the video or clipping is worse.
+ * Captions on the picture of a "blur" layout, and nothing else in the way of it.
+ * At the bottom they stay just above where games put their own subtitles.
  */
-export function fitTextRegions(
-  fit: FitLayout,
-  minHeight = 200,
-): { title: TextRegion; caption: TextRegion } {
-  const titleBottom = fit.y - BAND_GAP;
-  const captionTop = fit.y + fit.videoHeight + BAND_GAP;
-  const safeBottom = fit.targetHeight - APP_UI.bottom;
+export function blurTextPlan(position: CaptionPosition): TextPlan {
+  const middle = { top: 440, middle: 960, bottom: 1400 }[position];
   return {
-    title: {
-      top: titleBottom - APP_UI.top >= minHeight ? APP_UI.top : EDGE_GAP,
-      bottom: titleBottom,
-      maxWidth: fit.targetWidth - 2 * 60,
-    },
+    title: null,
     caption: {
-      top: captionTop,
-      bottom: Math.min(
-        fit.targetHeight - EDGE_GAP,
-        Math.max(safeBottom, captionTop + minHeight),
-      ),
-      maxWidth: fit.targetWidth - 2 * APP_UI.side,
+      top: middle - CAPTION_HEIGHT / 2,
+      bottom: middle + CAPTION_HEIGHT / 2,
+      maxWidth: CAPTION_WIDTH,
     },
+    captionOnVideo: true,
   };
+}
+
+/** Text over a video that fills the frame. Faces are mostly in the upper middle. */
+export function cropTextPlan(position: CaptionPosition): TextPlan & { title: TextRegion } {
+  const middle = { top: 520, middle: 1060, bottom: 1400 }[position];
+  return {
+    title: { top: APP_UI.top + 10, bottom: 430, maxWidth: TITLE_WIDTH },
+    caption: { top: middle - 160, bottom: middle + 160, maxWidth: CAPTION_WIDTH },
+    captionOnVideo: true,
+  };
+}
+
+/**
+ * Text around a fitted video: the title above it, and the captions below it, or
+ * wherever they were asked for. A tall source leaves only thin bands. The title
+ * then uses the whole one, but captions down there would be behind the app's own
+ * text, so they go on the lower part of the picture instead.
+ */
+export function fitTextPlan(
+  fit: FitLayout,
+  position: CaptionPosition = "bottom",
+  minHeight = 200,
+): TextPlan & { title: TextRegion } {
+  const videoBottom = fit.y + fit.videoHeight;
+  const titleBottom = fit.y - BAND_GAP;
+  const captionTop = videoBottom + BAND_GAP;
+  const safeBottom = fit.targetHeight - APP_UI.bottom;
+  const title = {
+    top: titleBottom - APP_UI.top >= minHeight ? APP_UI.top : EDGE_GAP,
+    bottom: titleBottom,
+    maxWidth: TITLE_WIDTH,
+  };
+  const caption = (top: number, bottom: number) => ({ top, bottom, maxWidth: CAPTION_WIDTH });
+
+  const roomBelow = safeBottom - captionTop >= minHeight;
+  if (position === "bottom" && roomBelow) {
+    return { title, caption: caption(captionTop, safeBottom), captionOnVideo: false };
+  }
+  if (position === "top") {
+    const split = titleBottom - CAPTION_HEIGHT;
+    // Under the title if both have room there, or else on the video's upper edge.
+    return split - BAND_GAP - title.top >= minHeight
+      ? {
+          title: { ...title, bottom: split - BAND_GAP },
+          caption: caption(split, titleBottom),
+          captionOnVideo: false,
+        }
+      : {
+          title,
+          caption: caption(fit.y + BAND_GAP, fit.y + BAND_GAP + CAPTION_HEIGHT),
+          captionOnVideo: true,
+        };
+  }
+  // "Middle" is the lower part of a wide picture, and the actual middle of a tall one.
+  const bottom =
+    position === "middle" && !roomBelow
+      ? 1060 + CAPTION_HEIGHT / 2
+      : Math.min(videoBottom - BAND_GAP, safeBottom);
+  return { title, caption: caption(bottom - CAPTION_HEIGHT, bottom), captionOnVideo: true };
 }

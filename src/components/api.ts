@@ -1,4 +1,11 @@
-import type { CaptionStyle, ClipCategory } from "@/types";
+import {
+  CAPTION_NOTE_HEADER,
+  type CaptionLook,
+  type CaptionStyle,
+  type ClipCategory,
+  type ClipWords,
+  type WordFix,
+} from "@/types";
 import type { ClipDto, JobDto, ProjectDetailDto } from "./types";
 
 interface Envelope<T> {
@@ -35,6 +42,15 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   return body.data;
 }
 
+export interface PreviewInput {
+  start: number;
+  end: number;
+  title: string;
+  captionStyle: CaptionStyle;
+  captionLook: CaptionLook;
+  wordFixes?: WordFix[];
+}
+
 export const api = {
   createProject: (url: string, category?: ClipCategory) =>
     call<{ projectId: string; jobId: string }>("/api/projects", {
@@ -46,20 +62,44 @@ export const api = {
 
   getJob: (id: string) => call<JobDto>(`/api/jobs/${id}`),
 
-  generateClips: (projectId: string, suggestionIds: string[], captionStyle: CaptionStyle) =>
+  generateClips: (
+    projectId: string,
+    suggestionIds: string[],
+    captionStyle: CaptionStyle,
+    captionLook: CaptionLook,
+  ) =>
     call<{ clips: ClipDto[] }>(`/api/projects/${projectId}/clips`, {
       method: "POST",
-      body: JSON.stringify({ suggestionIds, captionStyle }),
+      body: JSON.stringify({ suggestionIds, captionStyle, captionLook }),
     }),
 
   patchClip: (
     id: string,
-    edit: { title?: string; start?: number; end?: number; captionStyle?: CaptionStyle },
+    edit: Partial<PreviewInput>,
   ) =>
     call<ClipDto>(`/api/clips/${id}`, {
       method: "PATCH",
       body: JSON.stringify(edit),
     }),
+
+  /** The words of a clip's captions, and which of them to check. */
+  getClipWords: (id: string) => call<ClipWords>(`/api/clips/${id}/words`),
+
+  /** A few seconds of a clip with these captions, as an mp4. */
+  previewClip: async (projectId: string, input: PreviewInput, signal: AbortSignal) => {
+    const res = await fetch(`/api/projects/${projectId}/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      signal,
+    });
+    if (res.ok) {
+      const note = res.headers.get(CAPTION_NOTE_HEADER);
+      return { video: await res.blob(), note: note ? decodeURIComponent(note) : null };
+    }
+    const body = (await res.json().catch(() => null)) as Envelope<never> | null;
+    throw new ApiError(body?.error?.message ?? `Request failed (${res.status}).`, res.status);
+  },
 
   rerenderClip: (id: string) =>
     call<{ id: string; status: string }>(`/api/clips/${id}/render`, { method: "POST" }),

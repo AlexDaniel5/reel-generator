@@ -226,7 +226,7 @@ export function LiveClipper() {
         </div>
         <p className="mt-2 text-[13px] text-muted-foreground">
           Records the stream into a rolling buffer, follows chat, and clips moments where the audience
-          erupts — laughing, hype, disbelief — with context before and after.
+          erupts - laughing, hype, disbelief - with context before and after.
         </p>
       </section>
 
@@ -279,7 +279,7 @@ export function LiveClipper() {
                 <span className="font-mono text-xs">
                   {st.warmupLeftSec
                     ? `learning this chat's baseline · ${st.warmupLeftSec}s left`
-                    : `${st.excitement ?? 0} / trigger ${st.threshold ?? "—"}`}
+                    : `${st.excitement ?? 0} / trigger ${st.threshold ?? "-"}`}
                 </span>
               </div>
               <Meter value={st.warmupLeftSec ? 0 : st.excitement ?? 0} threshold={st.threshold} />
@@ -289,8 +289,8 @@ export function LiveClipper() {
                 <Stat label="chatters/s base" value={`${st.chatBaseline ?? 0}`} />
                 <Stat label="chat" value={st.chatConnected ? "connected" : "polling"} />
                 <Stat label="buffer" value={`${st.bufferedSec ?? 0}s`} />
-                <Stat label="latency" value={st.latencySec != null ? `${st.latencySec}s` : "—"} />
-                <Stat label="chat lag" value={st.lagSec != null ? `${st.lagSec}s` : "—"} />
+                <Stat label="latency" value={st.latencySec != null ? `${st.latencySec}s` : "-"} />
+                <Stat label="chat lag" value={st.lagSec != null ? `${st.lagSec}s` : "-"} />
                 <Stat label="moments" value={`${st.momentsDetected ?? 0} → ${st.clipsSaved ?? 0} clips`} />
               </div>
               {st.lastError && <p className="mt-3 font-mono text-[11px] text-muted-foreground">last issue: {st.lastError}</p>}

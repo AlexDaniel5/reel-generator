@@ -22,7 +22,7 @@ describe("classifyYtdlpError", () => {
     ["The uploader has not made this video available in your country", "DOWNLOAD_FAILED", /country/],
     ["Unable to download API page: HTTP Error 429: Too Many Requests", "DOWNLOAD_FAILED", /limiting requests/],
     ["Video unavailable. This content isn't available, try again later. The current session has been rate-limited by YouTube", "DOWNLOAD_FAILED", /limiting requests/],
-    ["unable to download video data: HTTP Error 403: Forbidden", "DOWNLOAD_FAILED", /out of date/],
+    ["unable to download video data: HTTP Error 403: Forbidden", "DOWNLOAD_FAILED", /refused.*try again.*update yt-dlp/],
     ["unable to write data: [Errno 28] No space left on device", "DOWNLOAD_FAILED", /disk space/],
     ["Video unavailable. This video has been removed by the uploader", "DOWNLOAD_FAILED", /unavailable/],
     ["Unable to download webpage: Failed to resolve 'www.youtube.com'", "NETWORK_ERROR", /network/],

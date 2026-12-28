@@ -1,7 +1,7 @@
 import { logger } from "@/lib/logger";
 
 /**
- * Thin wrapper over tesseract.js (WASM — no system Tesseract install, matching
+ * Thin wrapper over tesseract.js (WASM - no system Tesseract install, matching
  * the ffmpeg-static / yt-dlp-binary approach). One worker is created and reused
  * across every frame, then terminated via `close()`.
  *
@@ -48,7 +48,7 @@ class NoopOcr implements DigitOcr {
 /**
  * Create a reusable digit OCR engine. If tesseract.js cannot be loaded or
  * initialised (e.g. offline, missing language data), returns a no-op engine so
- * the pipeline still runs — it simply yields no HUD readings.
+ * the pipeline still runs - it simply yields no HUD readings.
  */
 export async function createDigitOcr(): Promise<DigitOcr> {
   let worker: TesseractWorker;

@@ -1,3 +1,4 @@
+import { notesPath } from "@/lib/video/notes";
 import { spawn } from "node:child_process";
 import { promises as fs, openSync } from "node:fs";
 import path from "node:path";
@@ -165,7 +166,9 @@ export async function deleteClip(clipId: string) {
   const c = await prisma.liveClip.findUnique({ where: { id: clipId } });
   if (!c) throw errors.notFound("Clip not found.");
   const storage = getStorage();
-  for (const k of [c.storagePath, c.thumbPath, c.verticalPath]) if (k) await storage.delete(k).catch(() => {});
+  const notes = c.storagePath ? [notesPath(c.storagePath, "speech"), notesPath(c.storagePath, "screen")] : [];
+  const files = [c.storagePath, c.thumbPath, c.verticalPath, ...notes];
+  for (const k of files) if (k) await storage.delete(k).catch(() => {});
   await prisma.liveClip.delete({ where: { id: clipId } });
   return { deleted: true };
 }

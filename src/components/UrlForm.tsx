@@ -12,7 +12,7 @@ const CATEGORY_LABELS: Record<ClipCategory, string> = {
   gta6: "GTA 6",
 };
 
-/** A segmented control for the analysis category — one connected group. */
+/** A segmented control for the analysis category - one connected group. */
 function CategoryPicker({
   value,
   onChange,

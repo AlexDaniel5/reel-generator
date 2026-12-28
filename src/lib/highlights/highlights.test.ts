@@ -5,12 +5,12 @@ import { cleanCut } from "./boundaries";
 import { settle } from "./index";
 import { judgeCandidate, judgeWindow } from "./judge";
 import { GTA6 } from "./profiles/gta6";
+import { reviewCut, reviewWindow } from "./review";
 import { overallScore, rejection } from "./score";
 import { unexplainedSpikes } from "./signals";
 import { pickCandidates, surveyVideo } from "./survey";
 import { parseStamp, stamp } from "./time";
-import type { Candidate, Highlight, Scores, Verdict } from "./types";
-import { applyCheck, verifyVerdict, verifyWindow, type Check } from "./verify";
+import { PROMISE, type Candidate, type Highlight, type Scores, type Verdict } from "./types";
 import { UnusableAnswer, type VisionModel, type VisionRequest } from "@/lib/vision";
 
 const scores = (all: number, o: Partial<Scores> = {}): Scores => ({
@@ -18,9 +18,9 @@ const scores = (all: number, o: Partial<Scores> = {}): Scores => ({
   payoff: all, hook: all, replay: all, shareability: all, ...o,
 });
 const verdict = (o: Partial<Verdict> = {}): Verdict => ({
-  whatHappens: "A deer runs out and throws the rider off.", evidence: [110], category: "fail",
+  whatHappens: "A deer runs out and throws the rider off.", category: "fail",
   whyEntertaining: "It happens right after he asks for luck.", concerns: "Short.", scores: scores(8),
-  worthPosting: true, start: 100, moment: 110, end: 120, title: "T", hook: "H", ...o,
+  worthPosting: true, ...o,
 });
 const reject = (o: Partial<Verdict>) => {
   const v = verdict(o);
@@ -31,7 +31,6 @@ describe("what may be recommended", () => {
   it("a clear, entertaining event", () => expect(reject({})).toBeNull());
 
   it.each([
-    ["an event no frame shows", { evidence: [] }],
     ["something the model itself wouldn't post", { worthPosting: false }],
     ["a dull event with a good average", { scores: scores(9, { entertainment: 4 }) }],
     ["a build-up to nothing", { scores: scores(9, { payoff: 3 }) }],
@@ -52,12 +51,13 @@ describe("loud moments", () => {
   const quiet = Array.from({ length: 300 }, () => -30);
   const signals = { audio: [], motion: [], loudness: quiet.map((v, t) => (t === 150 ? 0 : v)) };
 
-  it("earn a closer look with no promise attached, and nothing more", () => {
+  it("earn a closer look, ranked below anything the survey saw, and nothing more", () => {
     const [spike] = unexplainedSpikes(signals, [], 1);
-    expect(spike).toMatchObject({ start: 144, end: 156, promise: 0, source: "signal" });
+    expect(spike).toMatchObject({ start: 144, end: 156, source: "signal" });
+    expect(spike!.promise).toBeLessThan(PROMISE.indexOf("slight"));
   });
   it("aren't looked at twice when the survey already noted them", () => {
-    const known: Candidate = { start: 140, end: 160, lead: "", promise: 7, source: "survey" };
+    const known: Candidate = { start: 140, end: 160, lead: "", promise: 2, source: "survey" };
     expect(unexplainedSpikes(signals, [known], 1).every((c) => c.start > 160 || c.end < 140)).toBe(true);
   });
 });
@@ -67,10 +67,10 @@ describe("candidates", () => {
     start, end, promise, lead: `at ${start}`, source: "survey",
   });
   it("joins notes about one event that a window edge split in two", () => {
-    expect(pickCandidates([note(50, 60, 4), note(58, 70, 7)], 9)).toMatchObject([{ start: 50, end: 70, promise: 7 }]);
+    expect(pickCandidates([note(50, 60, 0), note(58, 70, 2)], 9)).toMatchObject([{ start: 50, end: 70, promise: 2 }]);
   });
   it("drops the least promising when there are too many, and stays in time order", () => {
-    expect(pickCandidates([note(10, 20, 9), note(100, 110, 2), note(200, 210, 5)], 2).map((c) => c.start)).toEqual([10, 200]);
+    expect(pickCandidates([note(10, 20, 2), note(100, 110, 0), note(200, 210, 1)], 2).map((c) => c.start)).toEqual([10, 200]);
   });
   it("are shown with what led up to them and what followed", () => {
     expect(judgeWindow(note(100, 110, 5), 1000)).toEqual({ start: 88, end: 118, step: 1 });
@@ -79,30 +79,31 @@ describe("candidates", () => {
 });
 
 describe("the second look", () => {
-  const found = { ...verdict(), rejected: null };
-  const check = (o: Partial<Check> = {}): Check => ({
-    seen: "", cause: "", wrongClaims: [], mainEventHappens: true, corrected: "A car hits the rider.",
-    appeal: "The timing.", stillWorthPosting: true, title: "Car hits rider", hook: "So calm", ...o,
+  it("sees the finished cut, at up to four frames a second", () => {
+    expect(reviewWindow({ start: 105.5, end: 112 })).toEqual({ start: 105.5, end: 112, step: 0.25 });
+    expect(reviewWindow({ start: 100, end: 136 })).toEqual({ start: 100, end: 136, step: 1 });
   });
-  it("leaves an accurate description alone", () => expect(applyCheck(found, check())).toEqual(found));
-  it("corrects what was wrong everywhere a viewer would read it", () => {
-    expect(applyCheck(found, check({ wrongClaims: ["jumped on purpose"] }))).toMatchObject({
-      whatHappens: "A car hits the rider.", whyEntertaining: "The timing.", title: "Car hits rider", hook: "So calm", rejected: null,
-    });
-  });
-  it("rejects a moment that didn't happen, or whose appeal was the mistake", () => {
-    expect(applyCheck(found, check({ mainEventHappens: false })).rejected).toBeTruthy();
-    expect(applyCheck(found, check({ wrongClaims: ["x"], stillWorthPosting: false })).rejected).toBeTruthy();
-  });
-  it("covers the instant itself, before and after, inside the video", () => {
-    expect(verifyWindow(verdict({ moment: 110 }), 1000)).toEqual({ start: 105, end: 117, step: 0.5 });
-    expect(verifyWindow(verdict({ moment: 998 }), 1000).end).toBe(1000);
+  it("isn't told what the first look thought", async () => {
+    let asked = "";
+    const model: VisionModel = {
+      name: "listener",
+      ready: async () => {},
+      ask: async (r) => {
+        asked = `${r.system}\n${r.prompt}`;
+        throw new UnusableAnswer("only listening");
+      },
+    };
+    const heard = [{ start: 106, end: 108, text: "wish me luck" }] as Sentence[];
+    await reviewCut(model, GTA6, { start: 105, end: 112, step: 0.25 }, [], heard).catch(() => {});
+    expect(asked).toContain("1:45 to 1:52");
+    expect(asked).toContain("wish me luck");
+    expect(asked).not.toMatch(/scout|first look|note for/i);
   });
 });
 
 describe("overlapping clips", () => {
   const h = (start: number, end: number, score: number): Highlight => ({
-    ...verdict({ start, end, title: `${score}` }), score, rejected: null,
+    ...verdict(), start, end, title: `${score}`, hook: "H", score, rejected: null,
   });
   it("keeps the stronger one and says why the other went", () => {
     const { recommended, rejected } = settle([h(100, 120, 70), h(110, 130, 85), h(300, 320, 75)]);
@@ -159,10 +160,10 @@ describe("what the model is asked for", () => {
       },
     };
     const sheet = { file: "x.jpg", times: [0, 2] };
-    const note: Candidate = { start: 0, end: 5, lead: "", promise: 5, source: "survey" };
+    const note: Candidate = { start: 0, end: 5, lead: "", promise: 1, source: "survey" };
     await surveyVideo(model, GTA6, [sheet], [], { title: "", durationSec: 60 }, () => {});
     await judgeCandidate(model, GTA6, note, { start: 0, end: 5, step: 1 }, [sheet], [], "").catch(() => {});
-    await verifyVerdict(model, GTA6, verdict(), { start: 0, end: 5 }, [sheet], []).catch(() => {});
+    await reviewCut(model, GTA6, { start: 0, end: 5, step: 1 }, [sheet], []).catch(() => {});
     expect(schemas).toHaveLength(3);
     expect(JSON.stringify(schemas)).not.toMatch(/"(minimum|maximum|minItems|maxItems|multipleOf|oneOf)"/);
     expect(JSON.stringify(schemas)).not.toMatch(/"additionalProperties":(?!false)/);

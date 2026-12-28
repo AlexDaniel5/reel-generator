@@ -1,7 +1,7 @@
 import type { GameEvent, GameSegment, HudSample, Player } from "./types";
 
 /**
- * Deterministic Smash-analysis engine — the gameplay analogue of
+ * Deterministic Smash-analysis engine - the gameplay analogue of
  * `src/lib/ai/narrative.ts`. It is pure and cheap (no model calls, no I/O) so it
  * is fully unit-testable and can both drive extraction (segmenting games,
  * locating KO windows to refine-sample) and selection (deriving scored events).
@@ -11,7 +11,7 @@ import type { GameEvent, GameSegment, HudSample, Player } from "./types";
  * back to ~0 when that player is KO'd. So a large downward step in the series is
  * a stock loss, the value just before the drop is the KO percentage, and the
  * accumulation leading up to it is a combo. A lull in the accumulation marks the
- * boundary between neutral and the combo that actually killed — which is where a
+ * boundary between neutral and the combo that actually killed - which is where a
  * highlight clip should begin (the peak/KO is later, exactly as the narrative
  * engine separates peak from resolution).
  */
@@ -143,7 +143,7 @@ function detectKos(series: PercentPoint[], victim: Player): GameEvent[] {
       // Percentage snapped down → the victim was KO'd.
       const comboDamage = Math.max(0, max - comboStartV);
       // A zero-to-death is one where the *killing combo* began at ~0% and
-      // carried through to the kill — independent of idle time before it.
+      // carried through to the kill - independent of idle time before it.
       const isZtd = comboStartV <= ZTD_START_MAX && comboDamage >= ZTD_MIN_DAMAGE;
       const kind = isZtd
         ? "zero_to_death"
@@ -161,7 +161,7 @@ function detectKos(series: PercentPoint[], victim: Player): GameEvent[] {
       });
       resetStock(cur.t, cur.v);
     }
-    // else: a small downward wobble within noise — keep the running max.
+    // else: a small downward wobble within noise - keep the running max.
 
     prevT = cur.t;
     prevV = cur.v;

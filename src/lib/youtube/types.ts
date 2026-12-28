@@ -23,6 +23,8 @@ export interface VideoSource {
    * captions without a transcription API.
    */
   subtitlePath?: string;
+  /** Title and description from the video's page. They spell the names in it. */
+  about?: string;
   /** True for a generated test video, which has no real speech in it. Only then
    *  is placeholder transcript text acceptable. */
   synthetic?: boolean;

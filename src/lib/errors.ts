@@ -52,7 +52,7 @@ export const errors = {
   network: (msg = "A network error occurred. Please try again.", cause?: unknown) =>
     new AppError("NETWORK_ERROR", msg, 502, cause),
   noCaptions: (
-    msg = "This video has no English captions, and no transcription service is set up. Try a video with captions, or set TRANSCRIPTION_PROVIDER and TRANSCRIPTION_API_KEY in .env.",
+    msg = "This video has no English captions, and no transcription service is set up. Try a video with captions, or set TRANSCRIPTION_PROVIDER=\"local\" in .env and run `npm run setup:speech`.",
   ) => new AppError("NO_CAPTIONS", msg, 422),
   captionsFailed: (
     msg = "This video's captions could not be downloaded. Please try again.",

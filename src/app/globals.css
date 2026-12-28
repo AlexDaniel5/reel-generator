@@ -5,7 +5,7 @@
 /*
   Visual identity: an editing-suite "contact sheet". Warm paper, near-black ink,
   a single vermilion accent used sparingly for actions and active state.
-  Monospace carries timecodes, indices and labels — the language of an editor.
+  Monospace carries timecodes, indices and labels - the language of an editor.
 */
 :root {
   --background: 44 29% 95%; /* warm paper */
@@ -25,7 +25,7 @@
   --border: 40 16% 82%; /* hairline */
   --input: 40 16% 78%;
   --ring: 9 72% 47%;
-  --radius: 0.1875rem; /* 3px — restrained, not pill */
+  --radius: 0.1875rem; /* 3px - restrained, not pill */
   --ink-panel: 30 10% 11%; /* dark surface for video */
 
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,

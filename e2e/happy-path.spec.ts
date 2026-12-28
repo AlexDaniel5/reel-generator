@@ -36,6 +36,17 @@ test.describe("happy path", () => {
       await expect(home.suggestion(0).title).toHaveText(project.suggestions[0]!.title);
     });
 
+    await test.step("preview the captions before generating anything", async () => {
+      await page.getByRole("button", { name: "Adjust & preview" }).click();
+      const preview = page.getByTestId("caption-panel").getByTestId("caption-preview");
+      await expect(preview).toHaveAttribute("data-busy", "false", { timeout: 30_000 });
+      await expect
+        .poll(() => preview.locator("video").evaluate((v: HTMLVideoElement) => v.readyState))
+        .toBeGreaterThanOrEqual(2);
+      await page.getByRole("button", { name: "Close preview" }).click();
+      await expect(home.clipCards).toHaveCount(0);
+    });
+
     let clip!: ClipDto;
     await test.step("generate the first suggestion with bold captions", async () => {
       const first = home.suggestion(0);

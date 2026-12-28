@@ -1,6 +1,6 @@
 import { cn } from "@/utils/cn";
 
-/* A thin, honest determinate bar — solid ink track, vermilion fill. */
+/* A thin, honest determinate bar - solid ink track, vermilion fill. */
 export function Progress({ value, className }: { value: number; className?: string }) {
   const pct = Math.max(0, Math.min(100, value));
   return (

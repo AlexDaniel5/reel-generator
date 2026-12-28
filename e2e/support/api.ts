@@ -24,8 +24,11 @@ export interface ClipDto {
   start: number;
   end: number;
   captionStyle: string;
+  captionLook: Record<string, string>;
+  wordFixes: { start: number; heard: string; text: string }[];
   status: string;
   error: string | null;
+  note: string | null;
   hasVideo: boolean;
 }
 

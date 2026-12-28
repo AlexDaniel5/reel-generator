@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { describe, it, expect, inject } from "vitest";
+import { afterEach, describe, it, expect, inject, vi } from "vitest";
 import { FFMPEG_PATH } from "@/lib/video/ffmpeg";
 import { probeVideo } from "@/lib/video/metadata";
 import { renderClip } from "@/lib/video/render";
@@ -26,9 +26,9 @@ const transcript: Transcript = {
 };
 
 let n = 0;
-async function render(title: string, captionStyle: CaptionStyle = "classic") {
+async function render(title: string, captionStyle: CaptionStyle = "classic", renderer = renderClip) {
   const outputPath = path.join(process.env.STORAGE_PATH!, `render-${n++}.mp4`);
-  await renderClip({
+  await renderer({
     sourcePath: path.join(inject("fixtures"), "source.mp4"),
     metadata: { durationSec: 60, width: 320, height: 180, fps: 15 },
     transcript, start: 10, end: 13, title, captionStyle, outputPath,
@@ -89,6 +89,37 @@ describe("captions in the finished video", () => {
       }
     },
   );
+});
+
+describe("the blur layout", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("fills the frame with the video, and has captions at the bottom but no title", async () => {
+    vi.stubEnv("VIDEO_FRAMING", "blur");
+    vi.resetModules();
+    const { renderClip: renderer } = await import("@/lib/video/render");
+    const [plain, titled, captioned] = await Promise.all([
+      render("", "none", renderer), render("A title nobody should see", "none", renderer), render("", "classic", renderer),
+    ]);
+    const bare = frame(plain, 0.7);
+    expect(frame(titled, 0.7).equals(bare)).toBe(true);
+
+    // Neither strip is one flat colour, and both are softer than the picture.
+    const row = (y: number) => [...bare.subarray(y * W, (y + 1) * W)];
+    const sharpest = (y: number) => Math.max(...row(y).slice(1).map((v, x) => Math.abs(v - row(y)[x]!)));
+    for (const y of [100, 1820]) {
+      expect(Math.max(...row(y)) - Math.min(...row(y))).toBeGreaterThan(20);
+      expect(sharpest(y)).toBeLessThan(sharpest(500));
+    }
+
+    const withText = frame(captioned, 0.7);
+    const box = ink(withText.map((v, i) => (Math.abs(v - bare[i]!) > 60 ? 0 : 255)) as Buffer, 0, H);
+    expect(box.count).toBeGreaterThan(1000);
+    expect(box.left).toBeGreaterThanOrEqual(APP_UI.side - 20);
+    expect(box.right).toBeLessThanOrEqual(W - APP_UI.side + 20);
+    expect(box.top).toBeGreaterThan(H / 2);
+    expect(box.bottom).toBeLessThanOrEqual(H - APP_UI.bottom);
+  });
 });
 
 describe("the output file", () => {

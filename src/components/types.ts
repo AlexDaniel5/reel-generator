@@ -1,4 +1,4 @@
-import type { CaptionStyle } from "@/types";
+import type { CaptionLook, CaptionStyle, WordFix } from "@/types";
 
 export interface JobDto {
   id: string;
@@ -29,8 +29,13 @@ export interface ClipDto {
   start: number;
   end: number;
   captionStyle: CaptionStyle | string;
+  captionLook: CaptionLook;
+  /** Words of its captions that were corrected by hand. */
+  wordFixes: WordFix[];
   status: string;
   error: string | null;
+  /** Something to know about the finished reel's subtitles. */
+  note: string | null;
   hasVideo: boolean;
   /** Changes whenever the clip does, so a re-rendered video isn't served from cache. */
   updatedAt: string;

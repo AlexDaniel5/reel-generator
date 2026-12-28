@@ -1,7 +1,7 @@
 import * as React from "react";
 import { cn } from "@/utils/cn";
 
-/* Flat panel — a single hairline border, no shadow, no glass. Used sparingly. */
+/* Flat panel - a single hairline border, no shadow, no glass. Used sparingly. */
 export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div

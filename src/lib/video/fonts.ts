@@ -7,12 +7,28 @@ import path from "node:path";
  * what happens to be installed where the clip is rendered.
  */
 export const FONTS_DIR = path.resolve(process.cwd(), "assets/fonts");
-export const FONT_FAMILY = "DejaVu Sans";
 
-const FILES = { regular: "DejaVuSans.ttf", bold: "DejaVuSans-Bold.ttf" } as const;
-export type FontWeight = keyof typeof FILES;
+/*
+ * `leading`: distance between lines, as a part of the font size. libass would use
+ * the whole size, which leaves gaps in captions wide enough to lose the thread.
+ * `capHeight`: height of a capital, as a part of the em.
+ */
+const FONTS = {
+  bold: { file: "DejaVuSans-Bold.ttf", family: "DejaVu Sans", leading: 1, capHeight: 0.73 },
+  semibold: { file: "Montserrat-SemiBold.ttf", family: "Montserrat SemiBold", leading: 0.77, capHeight: 0.7 },
+  heavy: { file: "Montserrat-ExtraBold.ttf", family: "Montserrat ExtraBold", leading: 0.74, capHeight: 0.7 },
+  black: { file: "Montserrat-Black.ttf", family: "Montserrat Black", leading: 0.72, capHeight: 0.7 },
+  impact: { file: "Anton-Regular.ttf", family: "Anton", leading: 0.62, capHeight: 0.86 },
+} as const;
+export type FontWeight = keyof typeof FONTS;
+
+/** The name a subtitle file uses to ask for this font. */
+export const fontFamily = (weight: FontWeight): string => FONTS[weight].family;
 
 interface FontMetrics {
+  /** Height of the font above the baseline, and of its em, at font size 1. */
+  ascent: number;
+  em: number;
   /** Advance width of a code point at font size 1, or null if not in the font. */
   advance(codePoint: number): number | null;
 }
@@ -31,7 +47,8 @@ function parseFont(buf: Buffer): FontMetrics {
   };
 
   // libass sizes text so that ascent + descent (not the em) equals the font size.
-  const lineUnits = buf.readUInt16BE(at("OS/2") + 74) + buf.readUInt16BE(at("OS/2") + 76);
+  const ascentUnits = buf.readUInt16BE(at("OS/2") + 74);
+  const lineUnits = ascentUnits + buf.readUInt16BE(at("OS/2") + 76);
   const numWidths = buf.readUInt16BE(at("hhea") + 34);
   const hmtx = at("hmtx");
 
@@ -66,6 +83,8 @@ function parseFont(buf: Buffer): FontMetrics {
 
   const cache = new Map<number, number | null>();
   return {
+    ascent: ascentUnits / lineUnits,
+    em: buf.readUInt16BE(at("head") + 18) / lineUnits,
     advance(cp) {
       const known = cache.get(cp);
       if (known !== undefined) return known;
@@ -81,8 +100,29 @@ function parseFont(buf: Buffer): FontMetrics {
 const loaded = new Map<FontWeight, FontMetrics>();
 function metrics(weight: FontWeight): FontMetrics {
   let m = loaded.get(weight);
-  if (!m) loaded.set(weight, (m = parseFont(readFileSync(path.join(FONTS_DIR, FILES[weight])))));
+  if (!m) loaded.set(weight, (m = parseFont(readFileSync(path.join(FONTS_DIR, FONTS[weight].file)))));
   return m;
+}
+
+export interface TypeMetrics {
+  /** Distance from one baseline to the next. */
+  lineStep: number;
+  /** Height of a capital letter. */
+  capHeight: number;
+  /** From the baseline up to the middle of the line as libass sees it (\\an5). */
+  middle: number;
+  em: number;
+}
+
+/** Vertical measurements in pixels at `fontSize`. */
+export function typeMetrics(fontSize: number, weight: FontWeight): TypeMetrics {
+  const { ascent, em } = metrics(weight);
+  return {
+    lineStep: FONTS[weight].leading * fontSize,
+    capHeight: FONTS[weight].capHeight * em * fontSize,
+    middle: (ascent - 0.5) * fontSize,
+    em: em * fontSize,
+  };
 }
 
 /** Width of `text` in pixels when drawn at `fontSize` by libass. */

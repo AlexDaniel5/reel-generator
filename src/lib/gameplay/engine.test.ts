@@ -23,7 +23,7 @@ function hud(points: Array<[number, number | null, number | null]>): HudSample[]
 }
 
 /** Dense live samples at `fps` across [start,end], holding both players at the
- *  given constants — a quiet stretch of gameplay with no KO. */
+ *  given constants - a quiet stretch of gameplay with no KO. */
 function quiet(
   start: number,
   end: number,
@@ -45,7 +45,7 @@ describe("segmentGames", () => {
       // a 10s gap with no digits (menu / results)
       ...quiet(40, 42, 0, 0).map(([t]) => [t, null, null] as [number, null, null]),
       ...quiet(45, 80, 5, 5), // game 2 (35s, live)
-      // a tiny 4s blip — below MIN_GAME_SEC, must be discarded
+      // a tiny 4s blip - below MIN_GAME_SEC, must be discarded
       ...quiet(100, 104, 0, 0),
     ]);
     const games = segmentGames(samples);
@@ -169,7 +169,7 @@ describe("selectSmashClips", () => {
   });
 });
 
-describe("selectSmashClips — audio-first (no HUD)", () => {
+describe("selectSmashClips - audio-first (no HUD)", () => {
   const opts = { minSeconds: 8, maxSeconds: 30, maxSuggestions: 8 };
 
   it("builds a clip around each prominent audio peak, opening before the pop", () => {

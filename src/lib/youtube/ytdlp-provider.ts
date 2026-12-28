@@ -1,11 +1,11 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { run, FFMPEG_PATH } from "@/lib/video/ffmpeg";
+import { run, FFMPEG_PATH, type RunResult } from "@/lib/video/ffmpeg";
 import { errors, type AppError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 import { parseYouTubeUrl } from "./url";
-import { classifyMissingFile, classifyYtdlpError } from "./ytdlp-errors";
+import { classifyMissingFile, classifyYtdlpError, isRefusedDownload } from "./ytdlp-errors";
 import type { CaptionNeed, VideoSource, VideoSourceProvider } from "./types";
 
 /**
@@ -15,6 +15,12 @@ import type { CaptionNeed, VideoSource, VideoSourceProvider } from "./types";
  * and every extra track is another request that can trip rate limiting.
  */
 const CAPTION_LANGS = ["en-US", "en-GB", "en", "en-orig"];
+
+/** Enough of a description to have its names; the rest is mostly links. */
+const MAX_ABOUT = 6000;
+
+/** Waits before asking again for a video YouTube refused; it relents within a minute. */
+const REFUSED_RETRY_DELAYS_MS = [5_000, 15_000, 30_000];
 
 type CaptionResult =
   | { status: "found"; path: string }
@@ -35,12 +41,14 @@ export interface YtdlpDownloadOptions {
   maxHeight?: number;
   /** Base directory for large temp downloads (defaults to the OS temp dir). */
   workDir?: string;
+  /** How long to wait before each new try at a refused download. */
+  retryDelaysMs?: number[];
 }
 
 /**
  * Real YouTube retrieval via the `yt-dlp` binary. It does not circumvent access
  * controls (auth, DRM, age gates). To access content that requires a signed-in
- * account — such as age-restricted videos the user is entitled to view — it can
+ * account - such as age-restricted videos the user is entitled to view - it can
  * be given the user's own account cookies so yt-dlp authenticates as them, the
  * same as watching the video in their browser. Errors are mapped to typed,
  * user-facing messages.
@@ -81,7 +89,7 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
     const { canonicalUrl } = parseYouTubeUrl(url); // validate first
 
     // Large HD downloads go on a roomy disk, not the (possibly tiny) OS temp dir
-    // — on WSL /tmp is a small tmpfs that a single HD video would overflow,
+    // - on WSL /tmp is a small tmpfs that a single HD video would overflow,
     // which makes yt-dlp's merge fail with "No space left on device".
     const base = this.download.workDir || os.tmpdir();
     const maxHeight = this.download.maxHeight && this.download.maxHeight > 0 ? this.download.maxHeight : 720;
@@ -104,11 +112,12 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
         if (captions.status === "failed") throw captions.error;
       }
 
-      const { file, title } = await this.downloadVideo(canonicalUrl, outTemplate, tmpDir, maxHeight);
+      const { file, title, about } = await this.downloadVideo(canonicalUrl, outTemplate, tmpDir, maxHeight);
       return {
         localPath: path.join(tmpDir, file),
         subtitlePath: captions.status === "found" ? captions.path : undefined,
         title,
+        about,
         dispose,
       };
     } catch (e) {
@@ -123,7 +132,7 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
     outTemplate: string,
     tmpDir: string,
     maxHeight: number,
-  ): Promise<{ file: string; title: string }> {
+  ): Promise<{ file: string; title: string; about: string }> {
     const args = [
       ...this.authArgs(),
       "--no-playlist",
@@ -153,11 +162,7 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
       canonicalUrl,
     ];
 
-    const { stdout, stderr } = await run(this.binary, args, { timeoutMs: 20 * 60_000 }).catch(
-      (e: unknown) => {
-        throw classifyYtdlpError(e, { hasAuth: this.hasAuth });
-      },
-    );
+    const { stdout, stderr } = await this.runDownload(args);
 
     const info = this.parseInfo(stdout);
     const file = await this.resolveMediaFile(tmpDir, info);
@@ -168,7 +173,33 @@ export class YtdlpVideoSourceProvider implements VideoSourceProvider {
       });
       throw classifyMissingFile(`${stdout.slice(0, 4000)}\n${stderr}`);
     }
-    return { file, title: typeof info?.title === "string" ? info.title : "YouTube video" };
+    const text = (key: string) => (typeof info?.[key] === "string" ? (info[key] as string) : "");
+    return {
+      file,
+      title: text("title") || "YouTube video",
+      // Not the tags: they are typed for search, common misspellings included.
+      about: [text("title"), text("channel"), text("description")].join("\n").slice(0, MAX_ABOUT),
+    };
+  }
+
+  /**
+   * Run a download, starting over when YouTube refuses it. Tries share a folder,
+   * so whatever had arrived before the refusal is not downloaded again.
+   */
+  private async runDownload(args: string[]): Promise<RunResult> {
+    const delays = this.download.retryDelaysMs ?? REFUSED_RETRY_DELAYS_MS;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await run(this.binary, args, { timeoutMs: 20 * 60_000 });
+      } catch (e) {
+        const waitMs = delays[attempt];
+        if (waitMs === undefined || !isRefusedDownload(e)) {
+          throw classifyYtdlpError(e, { hasAuth: this.hasAuth });
+        }
+        logger.warn("YouTube refused the download, trying again", { attempt: attempt + 1, waitMs });
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+    }
   }
 
   private parseInfo(stdout: string): Record<string, unknown> | null {

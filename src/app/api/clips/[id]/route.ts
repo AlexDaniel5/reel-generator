@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { getClip, editAndRerenderClip } from "@/server/services/clip-service";
+import { captionLookSchema, wordFixesSchema } from "@/server/caption-schema";
 import { ok, fail } from "@/server/http";
 import { errors } from "@/lib/errors";
 import { CAPTION_STYLES } from "@/types";
@@ -10,6 +11,8 @@ const patchSchema = z.object({
   start: z.number().nonnegative().optional(),
   end: z.number().positive().optional(),
   captionStyle: z.enum(CAPTION_STYLES).optional(),
+  captionLook: captionLookSchema.optional(),
+  wordFixes: wordFixesSchema.optional(),
 });
 
 export async function GET(

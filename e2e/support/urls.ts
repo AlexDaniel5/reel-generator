@@ -10,6 +10,7 @@ export const VIDEO_IDS = {
   happyPath: "e2e00000029",
   editing: "e2e00000048",
   editingInvalid: "e2e00000053",
+  words: "e2e00000317",
   apiJobs: "e2e00000105",
   apiMedia: "e2e00000110",
   sequenceA: "e2e00000209",

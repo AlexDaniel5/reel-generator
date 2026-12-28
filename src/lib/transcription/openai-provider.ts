@@ -1,11 +1,11 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { runFfmpeg } from "@/lib/video/ffmpeg";
 import { probeVideo } from "@/lib/video/metadata";
 import { errors } from "@/lib/errors";
 import type { Transcript, TranscriptSegment, TranscriptWord } from "@/types";
-import type { TranscriptionProvider } from "./types";
+import { cutAudio, extractAudio, hasAudio, planChunks } from "./audio";
+import type { TimeRange, TranscriptionProvider } from "./types";
 
 interface WhisperWord {
   word: string;
@@ -26,53 +26,32 @@ interface WhisperVerbose {
 }
 
 /** Mono 16 kHz speech needs no more than this, and Whisper resamples to it anyway. */
-const AUDIO_KBPS = 48;
+const ENCODING = ["-b:a", "48k"];
 /**
  * Longest piece sent in one request. The API rejects uploads over 25 MB; 20
  * minutes is about 7 MB, and keeps each request short enough to time out and
  * retry on its own.
  */
 const CHUNK_SEC = 20 * 60;
-/** How far from the ideal cut to look for a silence, so no word is split. */
-const CUT_SEARCH_SEC = 60;
 const REQUEST_TIMEOUT_MS = 5 * 60_000;
 const ATTEMPTS = 3;
 
 /**
- * Where to divide audio into pieces of at most `maxSec`, cutting in the middle
- * of the last silence before each limit when there is one.
+ * Whisper lists words without punctuation, which appears only in the full text.
+ * Put it back, so captions can break where sentences do. Words that can't be
+ * matched are kept as they are.
  */
-export function planChunks(
-  durationSec: number,
-  silences: { start: number; end: number }[],
-  maxSec = CHUNK_SEC,
-): { start: number; end: number }[] {
-  const chunks: { start: number; end: number }[] = [];
-  let start = 0;
-  while (durationSec - start > maxSec) {
-    const limit = start + maxSec;
-    const earliest = limit - Math.min(CUT_SEARCH_SEC, maxSec / 2);
-    const cuts = silences.map((s) => (s.start + s.end) / 2).filter((t) => t > earliest && t <= limit);
-    const cut = cuts.length > 0 ? Math.max(...cuts) : limit;
-    chunks.push({ start, end: cut });
-    start = cut;
-  }
-  chunks.push({ start, end: durationSec });
-  return chunks;
-}
-
-/** Read `silencedetect` results from ffmpeg's log. */
-function parseSilences(log: string): { start: number; end: number }[] {
-  const out: { start: number; end: number }[] = [];
-  let start: number | null = null;
-  for (const m of log.matchAll(/silence_(start|end): (-?[\d.]+)/g)) {
-    if (m[1] === "start") start = Number(m[2]);
-    else if (start !== null) {
-      out.push({ start, end: Number(m[2]) });
-      start = null;
-    }
-  }
-  return out;
+export function restorePunctuation(words: TranscriptWord[], text: string): TranscriptWord[] {
+  const bare = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const written = text.split(/\s+/).filter(bare);
+  let next = 0;
+  return words.map((w) => {
+    // Look a little ahead, so one mismatch doesn't lose the rest.
+    const at = written.slice(next, next + 5).findIndex((t) => bare(t) === bare(w.text));
+    if (at < 0) return w;
+    next += at + 1;
+    return { ...w, text: written[next - 1]! };
+  });
 }
 
 /**
@@ -81,8 +60,6 @@ function parseSilences(log: string): { start: number; end: number }[] {
  * timestamps. Long audio is sent in pieces and stitched back together.
  */
 export class OpenAiTranscriptionProvider implements TranscriptionProvider {
-  readonly name = "openai";
-
   constructor(
     private readonly apiKey: string,
     private readonly baseUrl: string,
@@ -90,11 +67,16 @@ export class OpenAiTranscriptionProvider implements TranscriptionProvider {
     private readonly chunkSec = CHUNK_SEC,
   ) {}
 
+  /** With the model, so that words heard by another one aren't reused (see cache.ts). */
+  get name(): string {
+    return `openai ${this.model}`;
+  }
+
   get canTranscribeSpeech(): boolean {
     return this.apiKey.length > 0;
   }
 
-  async transcribe(videoPath: string): Promise<Transcript> {
+  async transcribe(videoPath: string, range?: TimeRange): Promise<Transcript> {
     if (!this.apiKey) {
       throw errors.transcription("TRANSCRIPTION_API_KEY is not configured.");
     }
@@ -104,11 +86,10 @@ export class OpenAiTranscriptionProvider implements TranscriptionProvider {
 
     try {
       const { durationSec } = await probeVideo(videoPath);
-      const { stderr } = await runFfmpeg([
-        "-y", "-i", videoPath, "-vn", "-af", "silencedetect=noise=-35dB:d=0.4",
-        "-ac", "1", "-ar", "16000", "-b:a", `${AUDIO_KBPS}k`, audioPath,
-      ]);
-      const chunks = planChunks(durationSec, parseSilences(stderr), this.chunkSec);
+      if (!(await hasAudio(videoPath))) return { text: "", durationSec, segments: [] };
+      const { start: from, end: to } = range ?? { start: 0, end: durationSec };
+      const silences = await extractAudio(videoPath, { start: from, end: to }, audioPath, ENCODING);
+      const chunks = planChunks(to - from, silences, this.chunkSec);
 
       const merged: Required<Pick<WhisperVerbose, "text" | "words" | "segments">> &
         Pick<WhisperVerbose, "language" | "duration"> = {
@@ -118,23 +99,20 @@ export class OpenAiTranscriptionProvider implements TranscriptionProvider {
         let file = audioPath;
         if (chunks.length > 1) {
           file = path.join(tmpDir, `part-${i}.mp3`);
-          await runFfmpeg([
-            "-y", "-ss", start.toFixed(3), "-t", (end - start).toFixed(3), "-i", audioPath,
-            "-b:a", `${AUDIO_KBPS}k`, file,
-          ]);
+          await cutAudio(audioPath, { start, end }, file, ENCODING);
         }
         const part = await this.request(await fs.readFile(file));
         const shift = <T extends { start: number; end: number }>(x: T): T => ({
           ...x,
-          start: +(x.start + start).toFixed(3),
-          end: +(x.end + start).toFixed(3),
+          start: +(x.start + from + start).toFixed(3),
+          end: +(x.end + from + start).toFixed(3),
         });
         merged.text = `${merged.text} ${part.text.trim()}`.trim();
         merged.language ??= part.language;
         merged.words.push(...(part.words ?? []).map(shift));
         merged.segments.push(...(part.segments ?? []).map(shift));
       }
-      return this.toTranscript(merged, videoPath);
+      return this.toTranscript(merged, videoPath, { start: from, end: to });
     } catch (e) {
       if (e instanceof Error && e.name === "AppError") throw e;
       throw errors.transcription("Transcription request failed.", e);
@@ -184,26 +162,30 @@ export class OpenAiTranscriptionProvider implements TranscriptionProvider {
     }
   }
 
-  private async toTranscript(data: WhisperVerbose, videoPath: string): Promise<Transcript> {
+  private async toTranscript(
+    data: WhisperVerbose,
+    videoPath: string,
+    range: TimeRange,
+  ): Promise<Transcript> {
     let durationSec = data.duration ?? 0;
     if (!durationSec) {
       durationSec = (await probeVideo(videoPath).catch(() => null))?.durationSec ?? 0;
     }
 
-    const words: TranscriptWord[] = (data.words ?? []).map((w) => ({
-      text: w.word,
-      start: w.start,
-      end: w.end,
-    }));
+    const words = restorePunctuation(
+      (data.words ?? []).map((w) => ({ text: w.word.trim(), start: w.start, end: w.end })),
+      data.text,
+    );
 
     let segments: TranscriptSegment[];
     if (data.segments && data.segments.length > 0) {
-      segments = data.segments.map((s) => ({
-        text: s.text.trim(),
-        start: s.start,
-        end: s.end,
-        words: words.filter((w) => w.end > s.start && w.start < s.end),
-      }));
+      segments = data.segments.map((s) => ({ text: s.text.trim(), start: s.start, end: s.end, words: [] }));
+      // Each word goes to exactly one segment: the last that has begun by the
+      // word's middle. Matching by overlap would repeat words on a boundary.
+      for (const w of words) {
+        const middle = (w.start + w.end) / 2;
+        (segments.filter((s) => s.start <= middle).at(-1) ?? segments[0]!).words!.push(w);
+      }
     } else if (words.length > 0) {
       // Synthesize one segment if only words were returned.
       segments = [
@@ -215,7 +197,7 @@ export class OpenAiTranscriptionProvider implements TranscriptionProvider {
         },
       ];
     } else {
-      segments = [{ text: data.text, start: 0, end: durationSec, words: [] }];
+      segments = [{ text: data.text, ...range, words: [] }];
     }
 
     return { text: data.text, language: data.language, durationSec, segments };

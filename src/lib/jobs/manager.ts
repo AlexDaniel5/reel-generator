@@ -8,6 +8,7 @@ import { errors, toAppError } from "@/lib/errors";
 import { getStorage } from "@/lib/storage";
 import { getVideoSourceProvider } from "@/lib/youtube";
 import { getTranscriptionProvider } from "@/lib/transcription";
+import { readFixes } from "@/lib/transcription/fixes";
 import { captionNeed, resolveTranscript } from "@/lib/transcription/resolve";
 import { getClipSelectionProvider, type ClipSelectionProvider } from "@/lib/ai";
 import { enforceClipLimits } from "@/lib/clips/limits";
@@ -18,9 +19,10 @@ import { probeVideo } from "@/lib/video/metadata";
 import { renderClip } from "@/lib/video/render";
 import { randomFilename } from "@/utils/fs";
 import type { ClipSuggestion, Transcript, VideoMetadata } from "@/types";
-import { isCaptionStyle, isClipCategory } from "@/types";
+import { isClipCategory } from "@/types";
 import type { HudRegion } from "@/lib/gameplay/types";
 import type { VideoSource } from "@/lib/youtube/types";
+import { noteOnDoubts, reviewOf, subtitlesFor } from "./clip-subtitles";
 import { createLimiter } from "./limiter";
 import { limitRenders } from "./render-queue";
 import type { ProgressUpdate } from "./types";
@@ -253,8 +255,8 @@ function parseHudRegion(s: string): Partial<HudRegion> | undefined {
 
 /**
  * Smash Ultimate analysis: extract gameplay signals (HUD OCR + audio/scene) and
- * run the deterministic Smash engine. No transcript is required — raw gameplay
- * often has none — so transcription is skipped entirely.
+ * run the deterministic Smash engine. No transcript is required - raw gameplay
+ * often has none - so transcription is skipped entirely.
  */
 async function analyzeSmash(
   projectId: string,
@@ -300,7 +302,7 @@ async function analyzeGta6(
   await setJob(jobId, { status: "analyzing", stage: "Reading the commentary", progress: 30 });
 
   const transcript = await optionalTranscript(video, meta.durationSec);
-  if (transcript) await saveTranscript(projectId, transcript); // reels are captioned from this
+  if (transcript) await saveTranscript(projectId, transcript);
 
   const { recommended, rejected } = await findHighlights(
     vision,
@@ -370,7 +372,7 @@ async function runRender(clipId: string): Promise<void> {
   // edit made meanwhile has re-queued it, and that must not be overwritten.
   const advance = (
     from: "queued" | "rendering",
-    data: { status: string; storagePath?: string; error: string | null },
+    data: { status: string; storagePath?: string; error: string | null; note?: string | null },
   ) =>
     prisma.generatedClip.updateMany({
       where: {
@@ -380,6 +382,8 @@ async function runRender(clipId: string): Promise<void> {
         startSec: clip.startSec,
         endSec: clip.endSec,
         captionStyle: clip.captionStyle,
+        captionLook: clip.captionLook,
+        wordFixes: clip.wordFixes,
       },
       data,
     });
@@ -390,22 +394,16 @@ async function runRender(clipId: string): Promise<void> {
   const storage = getStorage();
 
   try {
-    const sourceVideo = await prisma.sourceVideo.findUnique({
-      where: { projectId: clip.projectId },
-    });
-    if (!sourceVideo) throw errors.render("The source video is missing. Analyze it again.");
-
-    const localSource = await storage.localPath(sourceVideo.storagePath);
-    if (!localSource) throw errors.render("The source video is missing. Analyze it again.");
-
-    const transcriptRow = await prisma.transcript.findUnique({
-      where: { projectId: clip.projectId },
-    });
-    const transcript: Transcript | null = transcriptRow
-      ? (JSON.parse(transcriptRow.data) as Transcript)
-      : null;
-
-    const style = isCaptionStyle(clip.captionStyle) ? clip.captionStyle : "classic";
+    const fixes = readFixes(clip.wordFixes);
+    const prepared = await subtitlesFor(clip, fixes);
+    const { sourcePath: localSource, metadata, transcript, cover, style, look } = prepared;
+    // This is only to find words that need checking, so it mustn't hold up the reel.
+    const doubts = reviewOf(prepared, fixes)
+      .then(noteOnDoubts)
+      .catch((e) => {
+        logger.warn("could not review the words", { clipId, cause: e });
+        return null;
+      });
 
     // Render to a temp file, then persist through the storage provider so the
     // pipeline stays storage-agnostic.
@@ -415,23 +413,24 @@ async function runRender(clipId: string): Promise<void> {
     try {
       await renderClip({
         sourcePath: localSource,
-        metadata: {
-          durationSec: sourceVideo.durationSec,
-          width: sourceVideo.width,
-          height: sourceVideo.height,
-          fps: sourceVideo.fps,
-        },
+        metadata,
         transcript,
-        start: clip.startSec,
-        end: clip.endSec,
+        cover,
+        ...prepared.clip,
         title: clip.title,
         captionStyle: style,
+        look,
         outputPath: tmpOut,
       });
 
       const dest = clipPath(clip.projectId, clip.id);
       await storage.saveFile(tmpOut, dest);
-      const { count } = await advance("rendering", { status: "completed", storagePath: dest, error: null });
+      const { count } = await advance("rendering", {
+        status: "completed",
+        storagePath: dest,
+        error: null,
+        note: [prepared.note, await doubts].filter(Boolean).join(" ") || null,
+      });
       logger.info(count ? "render complete" : "clip was edited during its render", { clipId });
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

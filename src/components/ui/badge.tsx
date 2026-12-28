@@ -5,7 +5,7 @@ type Variant = "default" | "secondary" | "success" | "warning" | "destructive";
 
 /**
  * Understated status marker: a small monospace label with a coloured leading
- * dot. No fills, no glow — just enough to read state at a glance.
+ * dot. No fills, no glow - just enough to read state at a glance.
  */
 const dotColor: Record<Variant, string> = {
   default: "bg-foreground/60",

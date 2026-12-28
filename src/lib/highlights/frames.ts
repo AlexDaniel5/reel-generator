@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { runFfmpeg } from "@/lib/video/ffmpeg";
-import { FONT_FAMILY, FONTS_DIR } from "@/lib/video/fonts";
+import { fontFamily, FONTS_DIR } from "@/lib/video/fonts";
 import type { VideoMetadata } from "@/types";
 import { stamp } from "./time";
 
@@ -36,7 +36,7 @@ function stampSubtitles(times: number[], start: number, step: number, width: num
     `PlayResY: ${height}`,
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
-    `Style: T,${FONT_FAMILY},${size},&H0000FFFF,&H00000000,&H00000000,1,3,2,0,9,2,2,2`,
+    `Style: T,${fontFamily("bold")},${size},&H0000FFFF,&H00000000,&H00000000,1,3,2,0,9,2,2,2`,
     "[Events]",
     "Format: Layer, Start, End, Style, Text",
     ...times.map((t) => {

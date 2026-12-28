@@ -20,6 +20,15 @@ function reportedErrors(stderr: string): string {
 const DISK_FULL =
   "The server ran out of disk space while downloading. Free up space (or set VIDEO_WORK_DIR to a larger disk) and try again.";
 
+/**
+ * YouTube sometimes answers a video's first download with a 403 and serves the
+ * same video moments later. yt-dlp gives up on a 403 at once, because the links
+ * it holds stay refused; only a new run, which fetches new links, can succeed.
+ */
+export function isRefusedDownload(e: unknown): boolean {
+  return reportedErrors((e as ProcessError | null)?.stderr ?? "").includes("http error 403");
+}
+
 /** Translate a failed yt-dlp run into a typed, user-facing error. */
 export function classifyYtdlpError(e: unknown, opts: { hasAuth: boolean }): AppError {
   const err = (e ?? {}) as ProcessError;
@@ -74,9 +83,9 @@ export function classifyYtdlpError(e: unknown, opts: { hasAuth: boolean }): AppE
   if (has("requested format is not available", "no video formats")) {
     return errors.downloadFailed("No downloadable video stream was available for this URL.", e);
   }
-  if (has("http error 403")) {
+  if (isRefusedDownload(err)) {
     return errors.downloadFailed(
-      "YouTube refused the download. This usually means yt-dlp is out of date: run `npm run setup:ytdlp` and try again.",
+      "YouTube refused the download. Wait a minute and try again. If it keeps happening, update yt-dlp with `npm run setup:ytdlp`.",
       e,
     );
   }

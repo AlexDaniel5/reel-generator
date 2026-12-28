@@ -39,7 +39,7 @@ export function parseKickChannel(input: string): string | null {
  * Kick's API is behind Cloudflare bot management, which scores the TLS
  * fingerprint: Node's fetch (undici/OpenSSL) gets 403 challenge pages after a
  * while, while the OS `curl` (Schannel on Windows, SecureTransport/OpenSSL
- * builds elsewhere — shipped with Windows 10+, macOS and most Linux) passes.
+ * builds elsewhere - shipped with Windows 10+, macOS and most Linux) passes.
  * So JSON API calls go through curl first and fall back to fetch.
  */
 let curlUsable: boolean | null = null;

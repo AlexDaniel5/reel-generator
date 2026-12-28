@@ -26,7 +26,7 @@ export interface GameplayExtractOptions {
   /** fps for the dense refine pass around detected KOs. The coarse whole-video
    *  pass decodes keyframes only, so it has no fps. */
   refineFps: number;
-  /** Run scene-cut detection (full decode — slow on long videos). Optional
+  /** Run scene-cut detection (full decode - slow on long videos). Optional
    *  polish for clip in/out points; off by default. */
   sceneDetection?: boolean;
   /** Run the HUD percentage OCR passes. Off by default: per-frame OCR of the
@@ -39,8 +39,8 @@ export interface GameplayExtractOptions {
 /**
  * Extract the gameplay signal timeline for a video. The always-on, robust
  * signal is **audio energy** (the loud moments are the highlights). HUD
- * percentage OCR is an opt-in enrichment (`hudOcr`) — a fast keyframe coarse
- * pass + dense refine around detected stock losses — gated because OCR of the
+ * percentage OCR is an opt-in enrichment (`hudOcr`) - a fast keyframe coarse
+ * pass + dense refine around detected stock losses - gated because OCR of the
  * on-screen damage numbers is brittle on real footage.
  *
  * Long videos (20-40 min) are the common case, so no pass fully decodes the
@@ -76,7 +76,7 @@ export async function analyzeGameplay(
   let ocr: DigitOcr | null = null;
 
   try {
-    // Audio + scene detection are independent of OCR — run them concurrently.
+    // Audio + scene detection are independent of OCR - run them concurrently.
     // Scene detection full-decodes the video, so it's gated (off by default).
     const [audioPeaks, sceneCuts] = await Promise.all([
       detectAudioPeaks(sourcePath, workDir, auxTimeoutMs),
@@ -107,7 +107,7 @@ export async function analyzeGameplay(
       // ~2.5x the median sample spacing.
       const gapBridge = computeGapBridge(hud);
 
-      // Refine around detected stock losses — guarded against a mis-tuned HUD
+      // Refine around detected stock losses - guarded against a mis-tuned HUD
       // (noisy OCR) that would otherwise turn refine into a dense full-decode.
       const rawWindows = findResetWindows(hud);
       const windows = rawWindows.filter((w) => w.end - w.start <= MAX_REFINE_WINDOW_SEC);

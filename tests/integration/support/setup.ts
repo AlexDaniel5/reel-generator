@@ -19,6 +19,7 @@ Object.assign(process.env, {
   CLIP_PROVIDER: "mock",
   CLIP_MIN_SECONDS: "10",
   CLIP_MAX_SECONDS: "30",
+  VIDEO_FRAMING: "fit", // text on a plain band is the easiest to measure
 });
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
